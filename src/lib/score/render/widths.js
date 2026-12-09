@@ -26,7 +26,8 @@
 
 import { createNote, vexStemDirection } from "./notes.js";
 import { measureStemDirections } from "../stems.js"; // 決めた符尾の向き（ステップ22）
-import { isMeasureRest, noteTicks, TICKS_PER_16TH } from "../model.js";
+import { isMeasureRest, noteTicks, TICKS_PER_16TH, hasVoice2 } from "../model.js";
+import { REST_STEPS_UP } from "./notes.js"; // 2つの声部のとき、休符を上下にずらす量（ステップ29）
 import { createTuplets, createBeams } from "./tuplets.js";
 
 // ゆとりの付け方：最低の幅 × SPACE_RATE ＋ SPACE_EXTRA
@@ -84,10 +85,10 @@ let lastResult = { score: null, minWidths: null, baseWidths: null };
 //   spacing         … 間隔を詰める割合（1 ならふつう。0.8 なら 8割の幅。省略したら 1）（X枚に収めるの下準備 a）
 // 戻り値：小節ごとの幅の配列（音符を並べる所だけ。小節の頭の記号や、小節の終わりのすき間は入らない）
 // ----------------------------------------------------------
-export function measureNoteWidths(VF, score, states, accidentalsList, spacing = 1) {
+export function measureNoteWidths(VF, score, states, accidentalsList, spacing = 1, accidentalsList2 = null) {
   // 楽譜データが前と同じなら、覚えておいた幅に割合をかけるだけ
   if (lastResult.score !== score) {
-    const measured = measureBaseWidths(VF, score, states, accidentalsList);
+    const measured = measureBaseWidths(VF, score, states, accidentalsList, accidentalsList2);
     lastResult = { score: score, minWidths: measured.minWidths, baseWidths: measured.baseWidths };
   }
   // ふつうの幅 × 割合。ただし最低の幅より狭くはしない（spacing が 1 なら、ふつうの幅そのまま）
@@ -101,34 +102,49 @@ export function measureNoteWidths(VF, score, states, accidentalsList, spacing = 
 //   VF・score・states・accidentalsList … measureNoteWidths と同じ
 // 戻り値：{ minWidths: 最低の幅の配列, baseWidths: ふつうの幅の配列 }
 // ----------------------------------------------------------
-function measureBaseWidths(VF, score, states, accidentalsList) {
+function measureBaseWidths(VF, score, states, accidentalsList, accidentalsList2 = null) {
   const minWidths = [];
   const baseWidths = score.measures.map((_, i) => {
     const state = states[i];
     // パートごとに、この小節の音符を作って「声部（Voice）」にまとめる（描くときと同じ作り方）
-    const voices = score.parts.map((part, p) => {
-      const measure = part.measures[i];
-      // 小節まるごとの休符は、描くときと同じく全休符で作る（ステップ13-3）
-      const measureRest = isMeasureRest(measure.notes);
+    // （ステップ29：声部2がある小節は、声部1の符尾を上向き・声部2の符尾を下向きにして、同じ五線の2つの声部として作る）
+    const buildVoice = (notes, accidentals, p, forced, restSteps) => {
+      // 小節まるごとの休符は、描くときと同じく全休符で作る（ステップ13-3）（声部2と重ねるときは、ふつうの休符にする）
+      const measureRest = !forced && isMeasureRest(notes);
       // 符尾の向きも、描くときと同じにする（下向きの符尾は玉の左に付くので、幅が少し変わることがある）（ステップ22）
-      const stemDirs = measureStemDirections(measure.notes, state.time, state.offset);
-      const staveNotes = measure.notes.map((note, j) => createNote(VF, note, state.clefs[p], accidentalsList[p][i][j], state.key, measureRest, vexStemDirection(VF, stemDirs[j])));
-      createTuplets(VF, measure.notes, staveNotes); // 連符の音符は、連符にしてから声部に入れる（長さが正しくなる）
+      const stemDirs = forced ? notes.map(() => forced) : measureStemDirections(notes, state.time, state.offset);
+      const staveNotes = notes.map((note, j) => createNote(VF, note, state.clefs[p], accidentals[j], state.key, measureRest, vexStemDirection(VF, stemDirs[j]), 0, restSteps));
+      createTuplets(VF, notes, staveNotes); // 連符の音符は、連符にしてから声部に入れる（長さが正しくなる）
       // 連桁も作る（連桁でつながった8分音符は旗がなくなるので、そのぶん幅が狭くなる。描くときと同じ幅で計算するため）
       // （ステップ15-1：アウフタクトの小節は、描くときと同じく、拍子どおりの小節の後ろの部分として区切る）
-      createBeams(VF, measure.notes, staveNotes, state.time, state.offset, stemDirs);
+      createBeams(VF, notes, staveNotes, state.time, state.offset, stemDirs);
       // 声部はアウフタクトの長さで作る（ステップ15-1）
       const voice = new VF.Voice({ numBeats: state.voiceTime.beats, beatValue: state.voiceTime.beatType });
       voice.addTickables(staveNotes);
       return voice;
+    };
+
+    // 声部1（パートごと）と、声部2（あるパートだけ）
+    const formatter = new VF.Formatter();
+    const voices = []; // 全部の声部（最低の幅の計算に渡す）
+    score.parts.forEach((part, p) => {
+      const measure = part.measures[i];
+      const twoVoices = hasVoice2(measure);
+      const group = [buildVoice(measure.notes, accidentalsList[p][i], p, twoVoices ? "up" : null, twoVoices ? REST_STEPS_UP : 0)];
+      if (twoVoices) group.push(buildVoice(measure.notes2, accidentalsList2?.[p]?.[i] ?? [], p, "down", -REST_STEPS_UP));
+      // 同じ五線の2つの声部は、いっしょに並べる（音符の横の位置をそろえる）
+      formatter.joinVoices(group);
+      voices.push(...group);
     });
 
     // 全パートの音符を縦にそろえたときの、最低の幅を計算する
-    const formatter = new VF.Formatter();
-    voices.forEach((voice) => formatter.joinVoices([voice]));
     const minWidth = formatter.preCalculateMinTotalWidth(voices);
     // 最低の幅と、音の長さに合わせた幅の、広いほう（後で直す候補の手直し）
-    const byDuration = durationWidth(score.parts.map((part) => part.measures[i]));
+    // （ステップ29：声部2の音の長さも数える）
+    const byDuration = durationWidth([
+      ...score.parts.map((part) => part.measures[i]),
+      ...score.parts.filter((part) => hasVoice2(part.measures[i])).map((part) => ({ notes: part.measures[i].notes2 })),
+    ]);
     minWidths.push(minWidth); // 詰めるときの下限（X枚に収めるの下準備 a）
     return Math.max(minWidth * SPACE_RATE, byDuration) + SPACE_EXTRA;
   });

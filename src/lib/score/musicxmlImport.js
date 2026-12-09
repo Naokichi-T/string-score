@@ -1691,7 +1691,7 @@ function finishGrace(pending, skipped) {
 // }
 // time・key は「この小節で書いてあったもの」（変わったかどうかは、あとで全体で決める）
 // ----------------------------------------------------------
-function readPart(partElement, counter, skipped) {
+function readPart(partElement, counter, skipped, voiceIndex = 0) {
   // 読みかけの記号の情報（ステップ8-4a）
   //   slurNumber … 開いているスラーの番号（開いていなければ null）
   //   pending    … <direction> で読んで、次の音符に付ける記号
@@ -1711,6 +1711,20 @@ function readPart(partElement, counter, skipped) {
   let divisions = 1; // ファイルで書いていなければ 1（MusicXML の決まり）
   let firstClef = null;
   let mainVoice = null; // このパートで使う声部（最初の音の声部）
+  // このパートに出てくる声部の名前を、出てきた順に集める（ステップ29：2つ目の声部を読むため）
+  const voiceIds = [];
+  childElements(partElement, "measure").forEach((measureElement) => {
+    childElements(measureElement, "note").forEach((noteElement) => {
+      const id = childText(noteElement, "voice") ?? "1";
+      if (!voiceIds.includes(id)) voiceIds.push(id);
+    });
+  });
+  // voiceIndex が 1 のときは「2つ目の声部」を読む（声部2。1つ目の声部のパートを読んだあと、もう一度読む）
+  //   2つ目の声部がなければ、読まずに null を返す
+  if (voiceIndex === 1) {
+    if (voiceIds.length < 2) return null;
+    mainVoice = voiceIds[1];
+  }
   // 重音にした音の一覧（小節を読み終わってから、高さを並べ直すため）（ステップ14-3）
   //   { note: 重音の音符のデータ, groups: [{ pitch: 高さ, fingers: その高さの <note> に付いていた指番号 }, ...] }
   const chords = [];
@@ -1754,6 +1768,8 @@ function readPart(partElement, counter, skipped) {
 
       // 強弱・pizz./arco・松葉（ステップ8-4a）
       if (element.nodeName === "direction") {
+        // 声部2を読むときは、声部2の印の付いた <direction> だけ読む（声部がない印は、声部1のものとして読んである）（ステップ29）
+        if (voiceIndex === 1 && childText(element, "voice") !== mainVoice) continue;
         readDirection(element, state, counter);
         continue;
       }
@@ -1828,7 +1844,8 @@ function readPart(partElement, counter, skipped) {
         const voice = childText(element, "voice") ?? "1";
         if (mainVoice === null) mainVoice = voice;
         if (voice !== mainVoice) {
-          if (!childElement(element, "rest")) report(skipped, "2つ目の声部の音");
+          // 2つ目の声部は、声部2として別に読む（ステップ29）。3つ目以降の声部だけ、使わなかった音として数える（声部1を読むときだけ数える）
+          if (voiceIndex === 0 && voiceIds.indexOf(voice) >= 2 && !childElement(element, "rest")) report(skipped, "3つ目以降の声部の音");
           continue;
         }
 
@@ -2240,6 +2257,13 @@ export function musicXMLToScore(text, fallbackTitle = "") {
   const counter = {}; // このアプリで使えなかった記号などの数（ステップ8-4a）
   const skipped = {}; // 使わなかった音の数（ステップ8-4b）
   const readParts = partElements.map((partElement) => readPart(partElement, counter, skipped));
+  // 2つ目の声部（声部2）：あるパートだけ、もう一度読む（ステップ29）
+  //   host … どのパートの声部2か（partElements の番号）
+  const voice2Reads = [];
+  partElements.forEach((partElement, host) => {
+    const read = readPart(partElement, counter, skipped, 1);
+    if (read) voice2Reads.push({ read: read, host: host });
+  });
 
   // 小節の数は、一番多いパートに合わせる（最低1小節）
   const measureCount = Math.max(1, ...readParts.map((read) => read.measures.length));
@@ -2366,7 +2390,13 @@ export function musicXMLToScore(text, fallbackTitle = "") {
 
   // ⑥ パートのデータを作る
   const problemMeasures = new Set(); // 休符にした小節の番号（0 から数えたデータの順番。同じ小節は1回だけ）（ステップ8-4c。ステップ15-3：1 からの番号から変えた）
-  const parts = readParts.map((read, p) => {
+  // 声部2で読めなかった・入りきらなかった小節の番号（0 から）（ステップ29）
+  const voice2Problems = new Set();
+  // 1つのパート（または声部2）の読んだ内容から、パートのデータを作る関数
+  //   read     … readPart で読んだもの
+  //   p        … パートの番号（声部2のときは、そのもとのパートの番号）
+  //   isVoice2 … 声部2を読んだものか（声部2のときは、警告を出さず、読めなかった小節は voice2Problems に入れる）
+  const buildPart = (read, p, isVoice2) => {
     const id = partElements[p].getAttribute("id");
     const info = partInfo[id] ?? { name: "", sound: "", instrumentName: "" };
 
@@ -2375,7 +2405,7 @@ export function musicXMLToScore(text, fallbackTitle = "") {
     if (!instrument) {
       instrument = instrumentFromClef(read.firstClef);
       const label = info.name || `${p + 1}番目のパート`;
-      warnings.push(`「${label}」は${INSTRUMENTS[instrument].label}として読み込みました`);
+      if (!isVoice2) warnings.push(`「${label}」は${INSTRUMENTS[instrument].label}として読み込みました`);
     }
 
     // 小節を作る（音を小節の長さに合わせる）
@@ -2388,7 +2418,7 @@ export function musicXMLToScore(text, fallbackTitle = "") {
       //   1小節目は、アウフタクトにならなかった（切り上げて1小節になった）ときも、今までどおり前を埋める
       const isBack = (i === 0 && isPickup) || backTicks[i] > 0;
       const fitted = fitMeasure(readMeasure, times[i], isBack, backTicks[i], frontTicks[i]);
-      if (!fitted.ok) problemMeasures.add(i);
+      if (!fitted.ok) (isVoice2 ? voice2Problems : problemMeasures).add(i);
 
       const measure = { notes: fitted.notes };
       // 音部記号：1小節目は必ず書く。途中は変わったときだけ
@@ -2431,11 +2461,14 @@ export function musicXMLToScore(text, fallbackTitle = "") {
 
     // id はパートの名札（ステップ12-3）
     return { id: createPartId(), name: "", abbreviation: "", instrument: instrument, measures: partMeasures };
-  });
+  };
+  const parts = readParts.map((read, p) => buildPart(read, p, false));
+  // 声部2も、同じ作り方でいったんパートにする（あとで、もとのパートの notes2 に入れる）（ステップ29）
+  const voice2Parts = voice2Reads.map(({ read, host }) => buildPart(read, host, true));
 
   // タイの相手が休符・違う高さになっている所は外す（つながる先がない）
   // （ステップ14-3：重音なら、同じ高さの音が1つでもあれば残す。重音へのグリッサンドも外す（重音にはすべらせない決まり））
-  parts.forEach((part) => {
+  [...parts, ...voice2Parts].forEach((part) => {
     const flat = part.measures.flatMap((m) => m.notes);
     flat.forEach((note, k) => {
       const next = flat[k + 1];
@@ -2450,12 +2483,32 @@ export function musicXMLToScore(text, fallbackTitle = "") {
   // 相手のいないスラー・松葉を外す（読めなかった小節で片方が消えたときなど）（ステップ8-4a）
   // （ステップ16-1：松葉の終わりを新しい形（wedgeEnd）に直してから、相手のいない印を外す）
   // （ステップ16-2：読み方を直したので、読み込みでは古い形（wedge: "stop"）はもう作らない。念のため直す処理は残しておく）
-  parts.forEach((part) => {
+  [...parts, ...voice2Parts].forEach((part) => {
     part.measures.forEach((measure) => {
       measure.notes = upgradeWedgeNotes(measure.notes);
     });
   });
-  parts.forEach((part) => cleanSpanners(part));
+  [...parts, ...voice2Parts].forEach((part) => cleanSpanners(part));
+
+  // 声部2を、もとのパートの小節の notes2 に入れる（ステップ29）
+  //   ・声部2の音がない小節・休符だけの小節・読めなかった小節（長さが合わない・連符が合わないなど）には、声部2を作らない
+  voice2Parts.forEach((voice2Part, k) => {
+    const { read, host } = voice2Reads[k];
+    voice2Part.measures.forEach((voice2Measure, i) => {
+      const readMeasure = read.measures[i];
+      if (!readMeasure || readMeasure.notes.length === 0) return; // 声部2のない小節
+      if (!readMeasure.readable || voice2Problems.has(i)) return; // 読めなかった小節（あとで数を知らせる）
+      if (voice2Measure.notes.every((note) => note.rest)) return; // 休符だけなら、声部2は作らない
+      parts[host].measures[i].notes2 = voice2Measure.notes;
+    });
+  });
+  // 声部2を読めなかった小節の数（声部2の音があったのに使えなかった小節）
+  const droppedVoice2 = new Set();
+  voice2Reads.forEach(({ read }) => {
+    read.measures.forEach((readMeasure, i) => {
+      if (readMeasure.notes.length > 0 && (!readMeasure.readable || voice2Problems.has(i))) droppedVoice2.add(i);
+    });
+  });
 
   // パート名は、このアプリの決まりで付け直す（Violin I・Violin II…）
   renameParts(parts);
@@ -2468,6 +2521,14 @@ export function musicXMLToScore(text, fallbackTitle = "") {
     const labels = numbers.map((i) => (i === 0 && pickupTicks > 0 ? "アウフタクト" : measureNumberLabel({ measures: measures }, i)));
     const shown = labels.slice(0, 5).join("・") + (labels.length > 5 ? " 小節目 …" : " 小節目");
     warnings.push(`連符などの読めない音があったので、休符にした小節：${numbers.length}か所（${shown}）`);
+  }
+
+  // 声部2を読めなかった小節（ステップ29）
+  if (droppedVoice2.size > 0) {
+    const numbers = [...droppedVoice2].sort((a, b) => a - b);
+    const labels = numbers.map((i) => (i === 0 && pickupTicks > 0 ? "アウフタクト" : measureNumberLabel({ measures: measures }, i)));
+    const shown = labels.slice(0, 5).join("・") + (labels.length > 5 ? " 小節目 …" : " 小節目");
+    warnings.push(`連符などの読めない音があったので、声部2を使わなかった小節：${numbers.length}か所（${shown}）`);
   }
 
   // 使わなかった音を、多い順に知らせる（ステップ8-4b）

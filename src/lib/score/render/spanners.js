@@ -212,7 +212,7 @@ function outsideMarkBoxes(staveNote) {
 // 持ち上げる量を入れ物に入れる（同じ音符にいくつかのスラーがかかるときは、大きいほう）（ステップ25）
 // ----------------------------------------------------------
 function recordLift(liftsOut, entry, lift) {
-  const key = `${entry.part}-${entry.measure}-${entry.note}`;
+  const key = `${entry.part}-${entry.measure}-${entry.note}${entry.voice === 2 ? "-2" : ""}`; // 声部2は -2 を付けて区別する（ステップ29）
   liftsOut.set(key, Math.max(liftsOut.get(key) ?? 0, lift));
 }
 

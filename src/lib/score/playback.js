@@ -26,6 +26,7 @@
 //   再生の速さに効かせるようにした（makeTempoWarp）。急に変える量は tempoWords.js の suddenTempoRate で決める）
 // ==========================================================
 
+import { expandVoices } from "./voices.js"; // 声部2を、同じ楽器の見えない追加パートにして再生の計算に流す（ステップ29）
 import { measureTicks, measureLength, measureOffset, noteTicks, timeAt, keyAt, TICKS_PER_16TH, notePitches, hasDiamond, INSTRUMENTS, isAlternate } from "./model.js";
 import { HARMONIC_SOUNDS } from "./symbols.js";
 import { keyAlters } from "./accidentals.js";
@@ -1020,6 +1021,20 @@ function clipHighlight(h, cutStart, cutEnd) {
 
 // ----------------------------------------------------------
 // 関数：buildEvents
+// 楽譜から、鳴らす音の一覧などを作る（声部2に対応した入り口。ステップ29）
+//   声部2を「同じ楽器の、見えない追加パート」にして buildEventsCore（もとの計算）に渡し、
+//   緑にする音符の一覧（highlights）の part を、もとのパート番号と声部（voice）に直して返す
+//   引数と戻り値は buildEventsCore と同じ（highlights の1つ分に voice が足される：1 か 2）
+// ----------------------------------------------------------
+export function buildEvents(score, startMeasure, mixer = {}, endMeasure = null, startOffset = 0, endOffset = null, rangeStart = null) {
+  const expanded = expandVoices(score);
+  const result = buildEventsCore(expanded.score, startMeasure, mixer, endMeasure, startOffset, endOffset, rangeStart);
+  const highlights = result.highlights.map((h) => ({ ...h, part: expanded.map[h.part].part, voice: expanded.map[h.part].voice }));
+  return { ...result, highlights: highlights };
+}
+
+// ----------------------------------------------------------
+// 関数：buildEvents
 // 楽譜データから、鳴らす音の一覧を作る
 //   score        … 楽譜データ
 //   startMeasure … 何小節目から鳴らすか（0 から数える）
@@ -1055,7 +1070,7 @@ function clipHighlight(h, cutStart, cutEnd) {
 //   rangeStart   … 区間リピートの範囲の頭の小節（省略したら startMeasure）（区間リピートでも記号をたどる手直し）
 //                  範囲の途中から鳴らし直すときに、範囲の頭まで :‖ で戻れるようにするため
 // ----------------------------------------------------------
-export function buildEvents(score, startMeasure, mixer = {}, endMeasure = null, startOffset = 0, endOffset = null, rangeStart = null) {
+function buildEventsCore(score, startMeasure, mixer = {}, endMeasure = null, startOffset = 0, endOffset = null, rangeStart = null) {
   // 鳴らす小節の順番（ステップ11-7a：くり返しをたどる。区間リピートのときも、範囲の中でくり返しをたどる）
   const order = playOrder(score, startMeasure, endMeasure, rangeStart);
   // let：あとで、鳴らすパート・緑にするパートの分だけに入れ替えるため（ステップ12-4a2）

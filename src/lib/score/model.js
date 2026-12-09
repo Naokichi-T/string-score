@@ -34,7 +34,10 @@
 //       measures: [                  // このパートの小節（楽譜全体の小節と同じ数）
 //         {
 //           clef: 'treble',          // 音部記号が変わる小節だけ書く
-//           notes: [                 // 音符・休符の並び
+//           // notes2: [ ... ]       // 声部2（同じ五線に重ねる2つ目の声部）の音符・休符の並び（ステップ29）
+//           //                       //   ある小節だけ書く。形は notes と同じ（長さの合計も同じ）。ない小節は声部2なし
+//           //                       //   声部1は符尾が上向き、声部2は符尾が下向きで描く
+//           notes: [                 // 音符・休符の並び（声部1）
 //             { pitch: { step: 'C', alter: 0, octave: 4 }, duration: 'quarter', dots: 0, tie: false },
 //             { rest: true, duration: 'quarter', dots: 0 },
 //             // 連符の中の音には tuplet を付ける（ステップ10-2）
@@ -784,6 +787,52 @@ export function restsForSpan(start, length, time) {
     }
   }
   return rests;
+}
+
+// ----------------------------------------------------------
+// 関数：notesOfVoice
+// 小節の、指定した声部の音の並びを返す（ステップ29：声部2）
+//   measure … パートの小節（part.measures[i]）
+//   voice   … 1 または 2（省略・1 以外は声部1）
+// 戻り値：音の並び（声部2がない小節で voice が 2 のときは null）
+// ----------------------------------------------------------
+export function notesOfVoice(measure, voice = 1) {
+  if (voice === 2) return measure.notes2 ?? null;
+  return measure.notes;
+}
+
+// ----------------------------------------------------------
+// 関数：hasVoice2
+// その小節に声部2があるか（ステップ29）
+// ----------------------------------------------------------
+export function hasVoice2(measure) {
+  return Array.isArray(measure.notes2) && measure.notes2.length > 0;
+}
+
+// ----------------------------------------------------------
+// 関数：partHasVoice2
+// そのパートのどこかの小節に、声部2があるか（ステップ29）
+// ----------------------------------------------------------
+export function partHasVoice2(part) {
+  return part.measures.some((measure) => hasVoice2(measure));
+}
+
+// ----------------------------------------------------------
+// 関数：scoreHasVoice2
+// 楽譜のどこかに声部2があるか（ステップ29）
+// ----------------------------------------------------------
+export function scoreHasVoice2(score) {
+  return score.parts.some((part) => partHasVoice2(part));
+}
+
+// ----------------------------------------------------------
+// 関数：emptyVoice2Notes
+// 声部2を新しく作るときの中身（その小節の長さの、1拍ずつの休符）を返す（ステップ29）
+//   score … 楽譜データ
+//   i     … 何小節目か
+// ----------------------------------------------------------
+export function emptyVoice2Notes(score, i) {
+  return restsForSpan(0, measureLength(score, i), timeAt(score, i));
 }
 
 // ----------------------------------------------------------

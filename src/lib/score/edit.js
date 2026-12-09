@@ -38,6 +38,8 @@ import {
   canAlternate,
   isAlternate,
   isContinuation, // 続きの小節（後ろの部分だけの小節）か（途中の短い小節）
+  hasVoice2, // 声部2があるか（ステップ29）
+  notesOfVoice, // 指定した声部の音の並び（ステップ29）
   isShortMeasure, // 前の部分だけの小節か（途中の短い小節）
 } from "./model.js";
 import { ARTICULATIONS, STRING_MARKS, TECHNIQUES, ALTERNATE_TREMOLO } from "./symbols.js";
@@ -2207,6 +2209,19 @@ export function clefAt(part, i) {
 // （ステップ5-7：コピー＆貼り付けでも使うので export した）
 // ----------------------------------------------------------
 export function cleanSpanners(part) {
+  cleanSpannersOfVoice(part);
+  // 声部2がある小節があれば、声部2の音の並びも同じように整える（ステップ29）
+  // （声部2の notes2 を notes にした仮のパートを作る。音のデータは同じものを指すので、直した結果はそのまま反映される）
+  if (part.measures.some((measure) => hasVoice2(measure))) {
+    cleanSpannersOfVoice({ ...part, measures: part.measures.map((measure) => ({ ...measure, notes: measure.notes2 ?? [] })) });
+  }
+}
+
+// ----------------------------------------------------------
+// 関数：cleanSpannersOfVoice
+// cleanSpanners の中身（1つの声部の音の並びについて、相手のいないスラー・松葉・タイなどを外す）
+// ----------------------------------------------------------
+function cleanSpannersOfVoice(part) {
   // 休符ではない音符を、前から順に並べる
   const notes = [];
   part.measures.forEach((measure) => {
@@ -2287,32 +2302,38 @@ export function cleanSpanners(part) {
 // 戻り値：楽譜データ（直したときは、新しく作ったもの）
 // ----------------------------------------------------------
 export function cleanAlternates(score) {
+  // 声部1・声部2の音の並びを順に見る（声部2がない小節は飛ばす）（ステップ29）
+  const voices = [1, 2];
   // 直すものがあるか、先に調べる
-  const needsFix = score.parts.some((part) => {
-    let prev = null; // 1つ前の音符・休符（小節をまたいでもよい）
-    return part.measures.some((measure) =>
-      measure.notes.some((note) => {
-        const broken = note.alternate && !isAlternate(note); // 使えなくなった印
-        const tied = isAlternate(note) && (note.tie || (prev && !prev.rest && prev.tie)); // つながったタイ
-        prev = note;
-        return broken || tied;
-      }),
-    );
-  });
+  const needsFix = score.parts.some((part) =>
+    voices.some((voice) => {
+      let prev = null; // 1つ前の音符・休符（小節をまたいでもよい）
+      return part.measures.some((measure) =>
+        (notesOfVoice(measure, voice) ?? []).some((note) => {
+          const broken = note.alternate && !isAlternate(note); // 使えなくなった印
+          const tied = isAlternate(note) && (note.tie || (prev && !prev.rest && prev.tie)); // つながったタイ
+          prev = note;
+          return broken || tied;
+        }),
+      );
+    }),
+  );
   if (!needsFix) return score;
 
   // 新しく作って直す
   const newScore = cloneScore(score);
   newScore.parts.forEach((part) => {
-    let prev = null;
-    part.measures.forEach((measure) => {
-      measure.notes.forEach((note) => {
-        if (note.alternate && !isAlternate(note)) delete note.alternate;
-        if (isAlternate(note)) {
-          if (note.tie) note.tie = false;
-          if (prev && !prev.rest && prev.tie) prev.tie = false;
-        }
-        prev = note;
+    voices.forEach((voice) => {
+      let prev = null;
+      part.measures.forEach((measure) => {
+        (notesOfVoice(measure, voice) ?? []).forEach((note) => {
+          if (note.alternate && !isAlternate(note)) delete note.alternate;
+          if (isAlternate(note)) {
+            if (note.tie) note.tie = false;
+            if (prev && !prev.rest && prev.tie) prev.tie = false;
+          }
+          prev = note;
+        });
       });
     });
   });

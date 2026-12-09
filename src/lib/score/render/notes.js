@@ -30,6 +30,24 @@ export function vexStemDirection(VF, dir) {
   return null;
 }
 
+// 2つの声部のとき、休符を上下にずらす量（線と間の段の数。上が正）（ステップ29）
+export const REST_STEPS_UP = 2;
+
+// ----------------------------------------------------------
+// 関数：shiftKey
+// VexFlow の高さの書き方（例："b/4"）を、段の数だけ上（正）・下（負）にずらす（ステップ29）
+//   key   … 例："b/4"
+//   steps … ずらす段の数（0 ならそのまま）
+// 戻り値：ずらした高さ（例：2 段上なら "d/5"）
+// ----------------------------------------------------------
+function shiftKey(key, steps) {
+  if (!steps) return key;
+  const letters = ["c", "d", "e", "f", "g", "a", "b"];
+  const [letter, octave] = key.split("/");
+  const index = Number(octave) * 7 + letters.indexOf(letter) + steps;
+  return `${letters[((index % 7) + 7) % 7]}/${Math.floor(index / 7)}`;
+}
+
 // ----------------------------------------------------------
 // 関数：createNote
 // 音符・休符1つ分のデータから VexFlow の音符を作る
@@ -43,9 +61,10 @@ export function vexStemDirection(VF, dir) {
 //   stemDirection … 符尾の向き（VF.Stem.UP・VF.Stem.DOWN）。省略したら自動で決める（2音トレモロで使う）（ステップ14-6a）
 //                   （ステップ22：［符尾↑］［符尾↓］で決めた向きも、ここで渡す。stems.js の measureStemDirections で決めたもの）
 //   slurLift … スラーの外に書く記号（弓・指番号など）を持ち上げる量（ピクセル。省略したら 0）（ステップ25）
+//   restSteps … 休符を置く高さを、五線のまん中から何段（線と間の1つ分 = 1）ずらすか。上が正（ステップ29：2つの声部のとき、声部1は上・声部2は下にずらす）
 // 2音トレモロの音符は、下の音の音符を返す。上の音の音符は、その音符の alternate に入れておく（render/alternate.js）
 // ----------------------------------------------------------
-export function createNote(VF, note, clef, accidentals = [], keySignature = 0, measureRest = false, stemDirection = null, slurLift = 0) {
+export function createNote(VF, note, clef, accidentals = [], keySignature = 0, measureRest = false, stemDirection = null, slurLift = 0, restSteps = 0) {
   // 小節まるごとの休符：拍子に関係なく、全休符を小節のまん中に描く（ステップ13-3）
   if (measureRest) return createMeasureRest(VF, note, clef);
 
@@ -66,7 +85,7 @@ export function createNote(VF, note, clef, accidentals = [], keySignature = 0, m
 
   // 音の高さ（休符は五線のまん中に置く）
   // 重音なら、高さを低い順に全部並べる（VexFlow は keys に並べた高さの玉を、1本の符尾にまとめて描く）（ステップ14-1）
-  const keys = note.rest ? [CLEFS[clef].restKey] : notePitches(note).map((pitch) => pitchToVexKey(pitch));
+  const keys = note.rest ? [shiftKey(CLEFS[clef].restKey, restSteps)] : notePitches(note).map((pitch) => pitchToVexKey(pitch));
   // ハーモニクスで軽く触れる玉（diamond の付いた高さ）を、白抜きのひし形にする（ステップ14-5a）
   //   VexFlow では、高さのうしろに「/玉の形の記号」を付けると玉の形を変えられる
   //   D1 … 白抜きのひし形（2分音符の形）、D0 … 全音符のひし形（触れる音は、長さにかかわらず白抜きで書く決まり）

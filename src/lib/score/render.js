@@ -18,9 +18,9 @@
 // ==========================================================
 
 // （途中の短い小節：段の頭の小節番号の文字を作る measureNumberLabel を足した（続きの小節は "(8)" と書く））
-import { tempoAt, showsMetronome, JUMP_TEXTS, rehearsalLabel, isMeasureRest, notePitches, samePitch, measureNumberLabel, measureLength } from "./model.js";
+import { tempoAt, showsMetronome, JUMP_TEXTS, rehearsalLabel, isMeasureRest, notePitches, samePitch, measureNumberLabel, measureLength, hasVoice2 } from "./model.js";
 import { computeAccidentals } from "./accidentals.js";
-import { createNote, vexStemDirection, graceOf } from "./render/notes.js"; // graceOf：前打音の小さな音符（ステップ24-1）
+import { createNote, vexStemDirection, graceOf, REST_STEPS_UP } from "./render/notes.js"; // graceOf：前打音の小さな音符（ステップ24-1）
 import { measureStemDirections } from "./stems.js"; // 決めた符尾の向き（ステップ22）
 import { drawDynamic, drawBreath, drawTrillLine, shiftTremolo, placeArticulations, relayoutBeamedMarks } from "./render/symbols.js"; // placeArticulations：スタッカートなどの上下を決め直す（ステップ26）、relayoutBeamedMarks：連桁の音符の記号を積む高さを決め直す
 import { buildStates, addModifiers, measureModifierWidth, LINE_START_PADDING } from "./render/measures.js";
@@ -109,7 +109,8 @@ let lastMeasured = { score: null, width: 0, spacing: 1, extents: null, slurLifts
 // ----------------------------------------------------------
 export function renderScore(VF, container, score, width, selection = null, range = null, playingNotes = [], beatLines = false, options = {}) {
   // 鳴っている音符を「パート-小節-番号」の文字にして、すぐに探せるようにしておく
-  const playingKeys = new Set(playingNotes.map((n) => `${n.part}-${n.measure}-${n.note}`));
+  // 声部2の音符は、番号の最後に -2 を付けて区別する（ステップ29）
+  const playingKeys = new Set(playingNotes.map((n) => `${n.part}-${n.measure}-${n.note}${n.voice === 2 ? "-2" : ""}`));
 
   // 狭すぎるときは最低限の幅にする
   const totalWidth = Math.max(width, MIN_WIDTH);
@@ -135,9 +136,24 @@ export function renderScore(VF, container, score, width, selection = null, range
   });
 
   // ----- 3. 小節ごとに必要な幅を計算する -----
+  // 声部2の臨時記号（声部1と同じ決め方。声部2の音の並びだけで決める）（ステップ29）
+  const accidentalsList2 = score.parts.map((part) => {
+    let tiedIn = null;
+    return part.measures.map((measure, i) => {
+      if (!hasVoice2(measure)) {
+        tiedIn = null;
+        return [];
+      }
+      const accidentals = computeAccidentals(measure.notes2, states[i].key, tiedIn);
+      const last = measure.notes2[measure.notes2.length - 1];
+      tiedIn = last && !last.rest && last.tie ? last : null;
+      return accidentals;
+    });
+  });
+
   const noteWidths = []; // 音符のための幅（全パートの中で一番広いもの）
   const spacing = options.spacing ?? 1; // 間隔を詰める割合（X枚に収めるの下準備 a）
-  const noteAreaWidths = measureNoteWidths(VF, score, states, accidentalsList, spacing); // 音符を並べるのに要る幅（ステップ13-2。spacing は下準備 a）
+  const noteAreaWidths = measureNoteWidths(VF, score, states, accidentalsList, spacing, accidentalsList2); // 音符を並べるのに要る幅（ステップ13-2。spacing は下準備 a）
   const startWidths = []; // 段の頭に来たときの記号の幅
   const middleWidths = []; // 段の途中に来たときの記号の幅
   for (let i = 0; i < measureCount; i++) {
@@ -180,6 +196,7 @@ export function renderScore(VF, container, score, width, selection = null, range
     lines: lines,
     states: states,
     accidentalsList: accidentalsList,
+    accidentalsList2: accidentalsList2, // 声部2の臨時記号（ステップ29）
     firstLeft: firstLeft,
     otherLeft: otherLeft,
     selection: selection,
@@ -264,6 +281,7 @@ export function renderScore(VF, container, score, width, selection = null, range
       }
       hitBoxes.push({
         part: entry.part,
+        voice: entry.voice ?? 1, // 声部（1 か 2）（ステップ29）
         measure: entry.measure,
         note: entry.note,
         x: box.getX(),
@@ -283,6 +301,7 @@ export function renderScore(VF, container, score, width, selection = null, range
         const graceBox = graceNote.getBoundingBox();
         hitBoxes.push({
           part: entry.part,
+          voice: entry.voice ?? 1,
           measure: entry.measure,
           note: entry.note,
           grace: true,
@@ -323,17 +342,20 @@ export function renderScore(VF, container, score, width, selection = null, range
 // 戻り値：パートごとの音符の一覧 allNotes[p] = [{ staveNote, data, line, part, measure, note }, ...]
 // ----------------------------------------------------------
 function drawSystems(VF, context, info, staveYs, isDraft) {
-  const { score, lines, states, accidentalsList, firstLeft, otherLeft, selection, range, playingKeys } = info;
+  const { score, lines, states, accidentalsList, accidentalsList2, firstLeft, otherLeft, selection, range, playingKeys } = info;
   const partCount = score.parts.length;
   const measureCount = score.measures.length;
 
   // タイを描くために、作った音符をパートごとに全部ためておく（小節・段をまたぐタイのため）
   // allNotes[p] の中身：{ staveNote: VexFlow の音符, data: 音符のデータ, line: 何段目か }
   const allNotes = score.parts.map(() => []);
+  // 声部2の音符（パートごと）。タイ・スラー・松葉は声部ごとの並びでつなぐので、別の並びにしておく（ステップ29）
+  const allNotes2 = score.parts.map(() => []);
 
   // パートごとに、前の音符から続いているトリルの波線（続いていなければ null）（ステップ11-3a）
   // 小節・段をまたいで続くので、段ごとの処理の外に置く
   const trillLines = score.parts.map(() => null);
+  const trillLines2 = score.parts.map(() => null); // 声部2用（ステップ29）
 
   // 続いている rit.・accel. の点線（続いていなければ null）{ line: 何段目か, y: 高さ, x: 次に点線を始める横の位置 }（ステップ11-6b）
   // トリルの波線と同じく、小節・段をまたいで続くので、段ごとの処理の外に置く
@@ -426,27 +448,50 @@ function drawSystems(VF, context, info, staveYs, isDraft) {
       staves.forEach((stave) => stave.setContext(context).draw());
 
       // --- パートごとに音符を作る ---
-      const voices = [];
+      const voices = []; // パートごとの声部1（番号はパートの番号と同じ）
+      const layers = []; // 声部1・声部2をすべて並べたもの { p: パート, voiceNo: 1か2, voice: VexFlow の声部, data: 音のデータの並び }（ステップ29）
       const beamsList = [];
       const tupletsList = []; // パートごとの連符の一覧（ステップ10-2）
-      score.parts.forEach((part, p) => {
+
+      // ----- 声部1か声部2の音符を作って、layers に入れる関数（ステップ29：パートごとの処理を、声部ごとにやれる形にした） -----
+      //   p       … パートの番号
+      //   voiceNo … 1 か 2
+      //   twoVoices … この小節が2つの声部か（声部1は符尾を上向き・休符を上に、声部2は符尾を下向き・休符を下にする）
+      const makeLayer = (p, voiceNo, twoVoices) => {
+        const part = score.parts[p];
         const measure = part.measures[i];
+        const dataNotes = voiceNo === 2 ? measure.notes2 : measure.notes; // この声部の音のデータ
+        const accidentalsOfVoice = voiceNo === 2 ? accidentalsList2[p][i] : accidentalsList[p][i];
+        const idSuffix = voiceNo === 2 ? "-2" : ""; // 声部2の音符の見分け方（再生中の緑の印に使う）
+        const forcedStem = twoVoices ? (voiceNo === 2 ? "down" : "up") : null; // 2つの声部のときに決める符尾の向き
+        // この声部の中で、いま選んでいる音符か（声部が違えば別の音符）
+        const selectedHere = (j) => !!selection && selection.part === p && selection.measure === i && selection.note === j && (selection.voice === 2 ? 2 : 1) === voiceNo;
         // 音ごとの決めた符尾の向き（連桁・連符のまとまりは同じ向きにそろえたもの）（ステップ22）
-        const stemDirs = measureStemDirections(measure.notes, state.time, state.offset);
-        const notes = measure.notes.map((note, j) => {
+        const stemDirs = forcedStem ? dataNotes.map(() => forcedStem) : measureStemDirections(dataNotes, state.time, state.offset);
+        const notes = dataNotes.map((note, j) => {
           // 調号は前打音の臨時記号に使う（ステップ11-8a）。小節まるごとの休符なら全休符で描く（ステップ13-3）
           // 符尾の向きを決めてあれば、その向きで作る（ステップ22）
           // （ステップ25：スラーの外に書く記号を持ち上げる量（下書きで測ったもの）も渡す）
-          const slurLift = info.slurLifts?.get(`${p}-${i}-${j}`) ?? 0;
-          const staveNote = createNote(VF, note, state.clefs[p], accidentalsList[p][i][j], state.key, isMeasureRest(measure.notes), vexStemDirection(VF, stemDirs[j]), slurLift);
+          const slurLift = info.slurLifts?.get(`${p}-${i}-${j}${idSuffix}`) ?? 0;
+          const staveNote = createNote(
+            VF,
+            note,
+            state.clefs[p],
+            accidentalsOfVoice[j],
+            state.key,
+            !twoVoices && isMeasureRest(dataNotes),
+            vexStemDirection(VF, stemDirs[j]),
+            slurLift,
+            twoVoices ? (voiceNo === 2 ? -REST_STEPS_UP : REST_STEPS_UP) : 0,
+          );
           // 鳴っている音なら緑（いちばん優先）、選択中の音なら青、範囲選択の中の音なら明るい青にする
           // （2音トレモロは、2つ目の音符と連桁も同じ色にする（setAlternateStyle）（ステップ14-6a））
           const playingStyle = { fillStyle: PLAYING_COLOR, strokeStyle: PLAYING_COLOR };
           const selectedStyle = { fillStyle: SELECTED_COLOR, strokeStyle: SELECTED_COLOR };
           const rangeStyle = { fillStyle: RANGE_COLOR, strokeStyle: RANGE_COLOR };
-          if (playingKeys.has(`${p}-${i}-${j}`)) {
+          if (playingKeys.has(`${p}-${i}-${j}${idSuffix}`)) {
             setAlternateStyle(staveNote, playingStyle);
-          } else if (selection && selection.part === p && selection.measure === i && selection.note === j && selection.grace && graceOf(staveNote)) {
+          } else if (selectedHere(j) && selection.grace && graceOf(staveNote)) {
             // 前打音を選んでいる：前打音の小さな音符だけを青くする（主音は黒のまま）（ステップ24-1）
             // 前打音が重音なら、全体を明るい青にして、選んでいる玉だけ濃い青にする（重音の主音と同じ）
             const graceNote = graceOf(staveNote);
@@ -458,7 +503,7 @@ function drawSystems(VF, context, info, staveYs, isDraft) {
             } else {
               graceNote.setStyle(selectedStyle);
             }
-          } else if (selection && selection.part === p && selection.measure === i && selection.note === j) {
+          } else if (selectedHere(j)) {
             const headCount = note.rest ? 1 : 1 + (note.chord?.length ?? 0);
             // 選んでいる玉の番号は selection.js の selectedHead と同じ決め方。合わない番号ならいちばん上
             const head = Number.isInteger(selection.head) && selection.head >= 0 && selection.head < headCount ? selection.head : headCount - 1;
@@ -476,28 +521,30 @@ function drawSystems(VF, context, info, staveYs, isDraft) {
             // 主音を選んでいるときは、前打音は黒のままにする（前打音を選んでいるのか主音なのかを見分けやすくする）（ステップ24-1）
             // （主音の色は、付いている前打音にもうつってしまうので、前打音だけ黒に戻す）
             if (graceOf(staveNote)) graceOf(staveNote).setStyle({ fillStyle: "#000", strokeStyle: "#000" });
-          } else if (isInRange(range, p, i, j)) {
+          } else if (isInRange(range, p, i, j, voiceNo)) {
             setAlternateStyle(staveNote, rangeStyle);
           }
           // 何パート目・何小節目・何番目の音かも一緒に覚えておく（当たり判定に使う）
-          allNotes[p].push({ staveNote: staveNote, data: note, line: l, part: p, measure: i, note: j });
+          // （声部2の音符は、別の並び（allNotes2）に入れる。voice も覚えておく）
+          (voiceNo === 2 ? allNotes2 : allNotes)[p].push({ staveNote: staveNote, data: note, line: l, part: p, measure: i, note: j, voice: voiceNo });
           return staveNote;
         });
 
         // 連符を作る（声部に入れる前に作る。くわしくは render/tuplets.js）（ステップ10-2）
-        const tuplets = createTuplets(VF, measure.notes, notes);
+        const tuplets = createTuplets(VF, dataNotes, notes);
         tupletsList.push(tuplets);
 
         // 音符を1小節分まとめる「声部（Voice）」を作る
         // （ステップ15-1：アウフタクトの小節は、アウフタクトの長さ（state.voiceTime）で作る）
         const voice = new VF.Voice({ numBeats: state.voiceTime.beats, beatValue: state.voiceTime.beatType });
         voice.addTickables(notes);
-        voices.push(voice);
+        if (voiceNo === 1) voices.push(voice);
+        layers.push({ p: p, voiceNo: voiceNo, voice: voice, data: dataNotes });
 
         // 連桁（8分音符などをつなぐ横棒）を拍子に合わせて作る（連符の中は切らずにつなぐ）（ステップ10-2）
         // （ステップ15-1：アウフタクトの小節は、拍子どおりの小節の後ろの部分として区切る（state.offset））
         // （ステップ22：決めた符尾の向きも渡す。向きを決めたまとまりは、その向きのまま連桁を作る）
-        const beams = createBeams(VF, measure.notes, notes, state.time, state.offset, stemDirs);
+        const beams = createBeams(VF, dataNotes, notes, state.time, state.offset, stemDirs);
         beamsList.push(beams);
         // 2音トレモロの符尾の向きを、連桁を作る前の向きに戻す（連桁を作る処理が決め直してしまうため）（ステップ14-6a）
         notes.forEach((staveNote) => restoreAlternateStem(staveNote));
@@ -506,41 +553,52 @@ function drawSystems(VF, context, info, staveYs, isDraft) {
 
         // 連符の数字を置く側と括弧を決める（連桁ができてから決める）（ステップ10-2）
         placeTuplets(VF, tuplets);
+      };
+
+      // 声部1（どのパートにも）と、声部2（ある小節だけ）を作る
+      score.parts.forEach((part, p) => {
+        const twoVoices = hasVoice2(part.measures[i]);
+        makeLayer(p, 1, twoVoices);
+        if (twoVoices) makeLayer(p, 2, true);
       });
 
       // --- 全パートの音符の横の位置をそろえて並べる ---
       const formatter = new VF.Formatter();
-      voices.forEach((voice) => formatter.joinVoices([voice]));
+      // 同じ五線の声部1・声部2は、いっしょに並べる（音符の横の位置をそろえる）（ステップ29）
+      score.parts.forEach((part, p) => formatter.joinVoices(layers.filter((layer) => layer.p === p).map((layer) => layer.voice)));
       // 音符を並べる幅（小節の終わりに NOTE_END_PADDING のすき間を残す）
       const noteAreaWidth = staves[0].getNoteEndX() - staves[0].getNoteStartX() - NOTE_END_PADDING;
-      formatter.format(voices, noteAreaWidth);
+      formatter.format(
+        layers.map((layer) => layer.voice),
+        noteAreaWidth,
+      );
 
       // トレモロの斜線を、旗・連桁と重ならない所までずらす（符尾の向きが決まったあとに行う）（ステップ11-4）
-      score.parts.forEach((part, p) => {
-        const tickables = voices[p].getTickables();
-        part.measures[i].notes.forEach((note, j) => shiftTremolo(VF, tickables[j], note));
+      layers.forEach((layer) => {
+        const tickables = layer.voice.getTickables();
+        layer.data.forEach((note, j) => shiftTremolo(VF, tickables[j], note));
       });
 
       // 連桁の高さを先に決めて、連桁でつながった音符の符尾を連桁まで伸ばしておく（ステップ13-4）
       // （VexFlow は連桁を描くときに符尾を伸ばすので、先に音符を描くと、指番号などの記号が
       //   伸びる前の短い符尾に合わせて置かれ、あとから描く連桁と重なって隠れてしまうため）
       // 音符はふつう描くときに五線に結び付けられるが、符尾の長さを決めるには五線の位置が要るので、先に結び付ける
-      voices.forEach((voice, p) => voice.getTickables().forEach((tickable) => tickable.setStave(staves[p])));
+      layers.forEach((layer) => layer.voice.getTickables().forEach((tickable) => tickable.setStave(staves[layer.p])));
       beamsList.forEach((beams) => beams.forEach((beam) => beam.postFormat()));
       // 連桁で符尾が伸びたので、連桁の音符の五線の上の記号（指番号など）を積む高さを、伸びたあとの符尾で決め直す
       // （元の符尾の長さで決まったままだと、低い音の指番号だけ高く置かれて、同じ連桁の中でそろわない）
-      voices.forEach((voice) => voice.getTickables().forEach((tickable) => relayoutBeamedMarks(VF, tickable)));
+      layers.forEach((layer) => layer.voice.getTickables().forEach((tickable) => relayoutBeamedMarks(VF, tickable)));
 
       // 音符と連桁と連符の数字を描く
-      voices.forEach((voice, p) => voice.draw(context, staves[p]));
+      layers.forEach((layer) => layer.voice.draw(context, staves[layer.p]));
       // 2音トレモロの2つ目の音符と、間の連桁を描く（1つ目の音符を描いたあとでないと、位置が決まらない）（ステップ14-6a）
-      voices.forEach((voice, p) => {
-        const tickables = voice.getTickables();
+      layers.forEach((layer) => {
+        const tickables = layer.voice.getTickables();
         tickables.forEach((tickable, j) => {
           if (!partnerOf(tickable)) return;
           // 次の音符の位置（小節の最後の音符なら、音符を並べる所の右端）
-          const nextX = j + 1 < tickables.length ? tickables[j + 1].getAbsoluteX() : staves[p].getNoteEndX() - NOTE_END_PADDING;
-          drawAlternate(VF, context, tickable, staves[p], nextX);
+          const nextX = j + 1 < tickables.length ? tickables[j + 1].getAbsoluteX() : staves[layer.p].getNoteEndX() - NOTE_END_PADDING;
+          drawAlternate(VF, context, tickable, staves[layer.p], nextX);
         });
       });
       beamsList.forEach((beams) => beams.forEach((beam) => beam.setContext(context).draw()));
@@ -567,16 +625,18 @@ function drawSystems(VF, context, info, staveYs, isDraft) {
 
       // 強弱・ブレス・カエスーラ・トリルの波線を描く（音符の横の位置が決まったあとでないと描けないので、ここで描く）
       // （ブレス・カエスーラはステップ11-1c、トリルの波線はステップ11-3a）
-      score.parts.forEach((part, p) => {
-        const tickables = voices[p].getTickables();
-        part.measures[i].notes.forEach((note, j) => {
+      layers.forEach((layer) => {
+        const p = layer.p;
+        const tickables = layer.voice.getTickables();
+        const trills = layer.voiceNo === 2 ? trillLines2 : trillLines; // 波線は声部ごとに続ける（ステップ29）
+        layer.data.forEach((note, j) => {
           if (note.rest) {
-            trillLines[p] = null; // 休符でトリルの波線は切れる
+            trills[p] = null; // 休符でトリルの波線は切れる
             return;
           }
           if (note.dynamic) drawDynamic(VF, context, tickables[j], staves[p], note.dynamic);
           if (note.breath) drawBreath(VF, context, tickables[j], tickables[j + 1] ?? null, staves[p], note.breath);
-          trillLines[p] = drawTrillLine(VF, context, tickables[j], tickables[j + 1] ?? null, staves[p], note, trillLines[p]);
+          trills[p] = drawTrillLine(VF, context, tickables[j], tickables[j + 1] ?? null, staves[p], note, trills[p]);
         });
       });
 
@@ -640,12 +700,13 @@ function drawSystems(VF, context, info, staveYs, isDraft) {
   });
 
   // ----- タイを描く（パートごと） -----
-  allNotes.forEach((notesOfPart) => {
+  [...allNotes, ...allNotes2].forEach((notesOfPart) => {
     for (let k = 0; k < notesOfPart.length - 1; k++) {
       const current = notesOfPart[k];
       const next = notesOfPart[k + 1];
       // 休符にはタイを付けない
       if (current.data.rest || next.data.rest) continue;
+      if (next.measure - current.measure > 1) continue; // 間の小節に声部がない（声部2）ときは、つながない（ステップ29）
       if (!current.data.tie) continue;
 
       // つなぐ玉の組を探す：この音と次の音で、同じ高さのものどうし（ステップ14-1：重音のため）
@@ -676,9 +737,11 @@ function drawSystems(VF, context, info, staveYs, isDraft) {
 
   // ----- スラーと松葉を描く -----
   // （ステップ25：1回目の下書きでは、スラーの外に書く記号を持ち上げる量を info.liftsOut に集める）
-  drawSpanners(VF, context, allNotes, lineBounds, info.liftsOut ?? null);
+  // 声部2の音符の並びも足して、いっしょに描く・返す（ステップ29）
+  const allVoices = [...allNotes, ...allNotes2.filter((list) => list.length > 0)];
+  drawSpanners(VF, context, allVoices, lineBounds, info.liftsOut ?? null);
 
-  return allNotes;
+  return allVoices;
 }
 
 // ----------------------------------------------------------

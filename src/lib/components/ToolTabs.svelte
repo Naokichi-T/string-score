@@ -109,6 +109,11 @@
   //   onrepeat     … ［区間リピート］が押されたときに呼ぶ関数（「再生」タブで使う）（ステップ12-5b）
   //   rangeMode    … ［範囲］が入っているか（「音符」タブで使う）（ステップ12-8b）
   //   onrangemode  … ［範囲］が押されたときに呼ぶ関数（「音符」タブで使う）（ステップ12-8b）
+  //   voice        … いま選んでいる声部（1 か 2）。「音符」タブの［声部1］［声部2］の青い印に使う（ステップ29）
+  //   canVoice     … 声部のボタンを押せるか（音符を選んでいるか）（ステップ29）
+  //   voice2Here   … 選んでいる小節（範囲なら範囲の小節）に声部2があるか。［声部2を削除］を押せるかに使う（ステップ29）
+  //   onvoice      … ［声部1］［声部2］が押されたときに呼ぶ関数（引数は 1 か 2）（ステップ29）
+  //   ondeletevoice2 … ［声部2を削除］が押されたときに呼ぶ関数（ステップ29）
   //   currentBarline … 選んでいる所の小節線（何も選んでいないときは null。「小節線」タブで使う）（ステップ11-7a）
   //   onbarline    … 終わりの線のボタンが押されたときに呼ぶ関数（「小節線」タブで使う）（ステップ11-7a）
   //   onrepeatmark … くり返しのボタンが押されたときに呼ぶ関数（"start" か "end" を渡す。「小節線」タブで使う）（ステップ11-7a）
@@ -152,6 +157,11 @@
     onrepeatmark = () => {},
     rangeMode = false,
     onrangemode = () => {},
+    voice = 1,
+    canVoice = false,
+    voice2Here = false,
+    onvoice = () => {},
+    ondeletevoice2 = () => {},
     hiddenParts = [],
     ontoggleview = () => {},
     beatLines = false,
@@ -463,6 +473,18 @@
           >
             重音
           </button>
+        </div>
+
+        <!-- 声部（同じ五線に重ねる2つ目の声部）：［声部1］［声部2］で、入力する声部を切り替える（ステップ29）
+             声部2がない小節で［声部2］を押すと、その小節に声部2（休符）を作る。声部1の符尾は上向き、声部2の符尾は下向き -->
+        <div class="group">
+          <button class="tool text clip" class:on={voice === 1 && canVoice} disabled={!canVoice} onclick={() => onvoice(1)} title="声部1を選ぶ（符尾が上向きの声部。今まで入力していた声部）">
+            声部1
+          </button>
+          <button class="tool text clip" class:on={voice === 2} disabled={!canVoice} onclick={() => onvoice(2)} title="声部2を選ぶ（符尾が下向きの声部）。この小節に声部2がなければ、休符の声部2を作る">
+            声部2
+          </button>
+          <button class="tool text clip" disabled={!voice2Here} onclick={() => ondeletevoice2()} title="選んでいる小節（範囲なら範囲の小節）の声部2を消す"> 声部2を削除 </button>
         </div>
 
         <!-- 範囲（押すたびに入・切。入のとき、次にタップした音までを範囲にする。Shift＋クリックと同じ）（ステップ12-8b） -->

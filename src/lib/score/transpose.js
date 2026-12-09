@@ -234,7 +234,8 @@ export function transposeScore(score, toKey, direction) {
     };
 
     part.measures.forEach((measure, m) => {
-      measure.notes.forEach((note) => {
+      // 声部1と声部2（あれば）の音を動かす（ステップ29）
+      [...measure.notes, ...(measure.notes2 ?? [])].forEach((note) => {
         if (note.rest) return;
         note.pitch = move(note.pitch, m);
         if (note.chord) note.chord = note.chord.map((pitch) => move(pitch, m));

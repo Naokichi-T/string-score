@@ -118,7 +118,7 @@
     lastFocusKey = key;
 
     // focus の音の当たり判定の四角を探す（段の上端・下端がわかる）。隠しているパートの音なら何もしない
-    const box = hitBoxes.find((b) => b.part === focus.part && b.measure === focus.measure && b.note === focus.note);
+    const box = hitBoxes.find((b) => b.part === focus.part && b.measure === focus.measure && b.note === focus.note && (b.voice === 2 ? 2 : 1) === (focus.voice === 2 ? 2 : 1));
     if (!box) return;
 
     const scroller = findScrollParent(wrapper);
@@ -166,7 +166,7 @@
 
     // 鳴っている音符の中で、一番上のパートの音符の当たり判定の四角を探す（段の位置がわかる）
     const first = playingNotes[0];
-    const box = hitBoxes.find((b) => b.part === first.part && b.measure === first.measure && b.note === first.note);
+    const box = hitBoxes.find((b) => b.part === first.part && b.measure === first.measure && b.note === first.note && (b.voice === 2 ? 2 : 1) === (first.voice === 2 ? 2 : 1));
     if (!box) return;
 
     // 前と同じ段なら何もしない
@@ -230,6 +230,8 @@
 
     if (hit) {
       const place = { part: hit.part, measure: hit.measure, note: hit.note };
+      // 声部2の音符なら、声部2を選ぶ（ステップ29）
+      if (hit.voice === 2) place.voice = 2;
       // 前打音の四角なら、前打音を選ぶ（ステップ24-1）
       if (hit.grace) place.grace = true;
       // 重音なら、クリックした高さにいちばん近い玉を選ぶ（head は低い順の番号）（ステップ14-2）

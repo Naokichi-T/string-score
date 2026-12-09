@@ -13,7 +13,7 @@
 
 // notePitches … 音符の高さを低い順の配列にする（重音なら全部）（ステップ14-1）
 // measureName … 小節を「3小節目」「アウフタクト」の文字にする（ステップ15-1）
-import { notePitches, measureName } from "./model.js";
+import { notePitches, measureName, notesOfVoice } from "./model.js";
 
 // ひし形の玉（ハーモニクスで軽く触れる音）の音名のうしろに付ける印（ステップ14-5a）
 const DIAMOND_MARK = "◇";
@@ -50,22 +50,27 @@ export function moveSelection(score, selection, direction) {
   if (!selection) return selection;
 
   const measures = score.parts[selection.part].measures;
+  const voice = selection.voice === 2 ? 2 : 1; // 声部（声部2のときだけ 2）（ステップ29）
+  // 声部2は、声部2のある小節だけをたどる（ない小節は飛ばす）
+  const lengthOf = (m) => (notesOfVoice(measures[m], voice) ?? []).length;
   let measure = selection.measure;
   let note = selection.note + direction;
 
-  if (note >= measures[measure].notes.length) {
-    // 小節の最後の音より先 → 次の小節の最初の音へ
-    if (measure + 1 >= measures.length) return selection; // 最後の小節なら動かさない
+  if (note >= lengthOf(measure)) {
+    // 小節の最後の音より先 → 次の小節の最初の音へ（声部2のときは、声部2のある小節まで飛ばす）
     measure = measure + 1;
+    while (measure < measures.length && lengthOf(measure) === 0) measure = measure + 1;
+    if (measure >= measures.length) return selection; // 最後の小節なら動かさない
     note = 0;
   } else if (note < 0) {
-    // 小節の最初の音より前 → 前の小節の最後の音へ
-    if (measure - 1 < 0) return selection; // 最初の小節なら動かさない
+    // 小節の最初の音より前 → 前の小節の最後の音へ（声部2のときは、声部2のある小節まで飛ばす）
     measure = measure - 1;
-    note = measures[measure].notes.length - 1;
+    while (measure >= 0 && lengthOf(measure) === 0) measure = measure - 1;
+    if (measure < 0) return selection; // 最初の小節なら動かさない
+    note = lengthOf(measure) - 1;
   }
 
-  return withTopHead(score, { part: selection.part, measure: measure, note: note });
+  return withTopHead(score, voice === 2 ? { part: selection.part, voice: 2, measure: measure, note: note } : { part: selection.part, measure: measure, note: note });
 }
 
 // ----------------------------------------------------------
@@ -123,6 +128,8 @@ export function stepSelection(score, selection, direction) {
 // ----------------------------------------------------------
 export function mainPlace(selection) {
   if (!selection) return selection;
+  // 声部2のときは voice も残す（ステップ29）
+  if (selection.voice === 2) return { part: selection.part, voice: 2, measure: selection.measure, note: selection.note };
   return { part: selection.part, measure: selection.measure, note: selection.note };
 }
 
@@ -131,7 +138,7 @@ export function mainPlace(selection) {
 // 2つの場所が、同じパート・小節・音か調べる（前打音か・玉の番号は見ない）（ステップ24-1）
 // ----------------------------------------------------------
 function samePosition(a, b) {
-  return a.part === b.part && a.measure === b.measure && a.note === b.note;
+  return a.part === b.part && (a.voice === 2) === (b.voice === 2) && a.measure === b.measure && a.note === b.note;
 }
 
 // ----------------------------------------------------------
@@ -178,7 +185,8 @@ export function selectedHead(score, selection) {
 // ----------------------------------------------------------
 export function getSelectedNote(score, selection) {
   if (!selection) return null;
-  return score.parts[selection.part].measures[selection.measure].notes[selection.note] ?? null;
+  // 声部2のときは声部2の音を返す（ステップ29）
+  return (notesOfVoice(score.parts[selection.part].measures[selection.measure], selection.voice === 2 ? 2 : 1) ?? [])[selection.note] ?? null;
 }
 
 // ----------------------------------------------------------
@@ -233,7 +241,8 @@ export function describeSelection(score, selection) {
 
   const partName = score.parts[selection.part].name;
   // 小節は「3小節目」の形（アウフタクトなら「アウフタクト」）（ステップ15-1）
-  const where = `${partName}　${measureName(score, selection.measure)}　${selection.note + 1}つ目`;
+  const voiceText = selection.voice === 2 ? "（声部2）" : ""; // 声部2のときは名前の後ろに付ける（ステップ29）
+  const where = `${partName}${voiceText}　${measureName(score, selection.measure)}　${selection.note + 1}つ目`;
   // 連符の中の音なら「3連符の」を前に付ける（ステップ10-2）
   const tupletText = note.tuplet ? `${note.tuplet.actual}連符の` : "";
   const length = tupletText + durationToJapanese(note.duration, note.dots ?? 0, note.rest);
@@ -283,13 +292,15 @@ function comparePosition(a, b) {
 //   どちらかが null のときや、パートが違うときは null
 // ----------------------------------------------------------
 export function makeRange(a, b) {
-  if (!a || !b || a.part !== b.part) return null;
+  if (!a || !b || a.part !== b.part || (a.voice === 2) !== (b.voice === 2)) return null; // 声部1と声部2をまたぐ範囲は作らない（ステップ29）
   const [first, last] = comparePosition(a, b) <= 0 ? [a, b] : [b, a];
-  return {
+  const range = {
     part: a.part,
     start: { measure: first.measure, note: first.note },
     end: { measure: last.measure, note: last.note },
   };
+  if (a.voice === 2) range.voice = 2; // 声部2の範囲（ステップ29）
+  return range;
 }
 
 // ----------------------------------------------------------
@@ -301,12 +312,13 @@ export function positionsInRange(score, range) {
   if (!range) return [];
   const positions = [];
   const measures = score.parts[range.part].measures;
+  const voice = range.voice === 2 ? 2 : 1; // 声部（ステップ29）
   for (let m = range.start.measure; m <= range.end.measure; m++) {
-    const count = measures[m].notes.length;
+    const count = (notesOfVoice(measures[m], voice) ?? []).length;
     const from = m === range.start.measure ? range.start.note : 0;
     const to = m === range.end.measure ? range.end.note : count - 1;
     for (let n = from; n <= to; n++) {
-      positions.push({ part: range.part, measure: m, note: n });
+      positions.push(voice === 2 ? { part: range.part, voice: 2, measure: m, note: n } : { part: range.part, measure: m, note: n });
     }
   }
   return positions;
@@ -316,8 +328,9 @@ export function positionsInRange(score, range) {
 // 関数：isInRange
 // 場所が範囲の中に入っているか調べる
 // ----------------------------------------------------------
-export function isInRange(range, part, measure, note) {
+export function isInRange(range, part, measure, note, voice = 1) {
   if (!range || range.part !== part) return false;
+  if ((range.voice === 2 ? 2 : 1) !== voice) return false; // 声部が違う音は範囲に入らない（ステップ29）
   const position = { measure: measure, note: note };
   return comparePosition(range.start, position) <= 0 && comparePosition(position, range.end) <= 0;
 }
@@ -329,7 +342,7 @@ export function isInRange(range, part, measure, note) {
 // ----------------------------------------------------------
 export function describeRange(score, range) {
   if (!range) return "";
-  const partName = score.parts[range.part].name;
+  const partName = score.parts[range.part].name + (range.voice === 2 ? "（声部2）" : "");
   const count = positionsInRange(score, range).length;
   // 小節は「3小節目」の形（アウフタクトなら「アウフタクト」）（ステップ15-1）
   const from = `${measureName(score, range.start.measure)} ${range.start.note + 1}つ目`;

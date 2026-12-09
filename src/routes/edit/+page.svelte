@@ -58,10 +58,15 @@
     hasPickup,
     NO_DOT_DURATIONS,
     upgradeWedges,
+    hasVoice2, // 声部2があるか（ステップ29）
+    emptyVoice2Notes, // 声部2を作るときの中身（休符）（ステップ29）
+    noteTicks, // 音の長さ（声部を切り替えるときに、同じ時間の音を探す）（ステップ29）
   } from "#lib/score/model.js";
   // stepSelection：← → で、前打音にも止まりながら動く／isGraceSelected：前打音を選んでいるか／mainPlace：主音の場所（ステップ24-1）
   import { moveSelection, stepSelection, getSelectedNote, makeRange, selectedHead, isGraceSelected, mainPlace, withTopHead, selectedPitches } from "#lib/score/selection.js";
   import {
+    cleanSpanners, // 相手のいないスラー・松葉などを外す（声部2を消したあとに使う）（ステップ29）
+    cloneScore, // 楽譜を深く複製する（ステップ29）
     canFit,
     replaceAt,
     setDuration,
@@ -125,17 +130,18 @@
     setChordHeadAccidental,
     removeChordHead,
     cleanAlternates,
-  } from "#lib/score/edit.js";
+  } from "#lib/score/editVoices.js"; // 声部2にも使えるようにかぶせた編集の関数（ステップ29）
   import { transposeScore } from "#lib/score/transpose.js";
-  import { reflowTime } from "#lib/score/reflow.js"; // 拍子を変えたときに、入りきらない音を後ろへ流し直す（ステップ18-4） // 楽譜全体の移調（ステップ17-1）
+  import { reflowTime } from "#lib/score/editVoices.js"; // 拍子を変えたときに、入りきらない音を後ろへ流し直す（ステップ18-4） // 楽譜全体の移調（ステップ17-1）
   import { createHistory, record, undo, redo } from "#lib/score/history.js";
-  import { copyNotes, pasteNotes, expandToTuplets } from "#lib/score/clipboard.js";
-  import { tupletError, makeTuplet, removeTuplet, tupletResizeError, resizeInTuplet } from "#lib/score/tuplets.js"; // 連符の中の長さを変える（ステップ28）
-  import { canBeamTogether, canUnbeam, beamTogether, unbeam } from "#lib/score/beams.js"; // 連桁を手でつなぐ・切る（ステップ19-1）
-  import { stemState, canChangeStem, setStem } from "#lib/score/stems.js"; // 符尾の向きを決める（ステップ22）
+  import { copyNotes, pasteNotes, expandToTuplets } from "#lib/score/editVoices.js";
+  import { tupletError, makeTuplet, removeTuplet, tupletResizeError, resizeInTuplet } from "#lib/score/editVoices.js"; // 連符の中の長さを変える（ステップ28）
+  import { canBeamTogether, canUnbeam, beamTogether, unbeam } from "#lib/score/editVoices.js"; // 連桁を手でつなぐ・切る（ステップ19-1）
+  import { stemState, canChangeStem, setStem } from "#lib/score/editVoices.js"; // 符尾の向きを決める（ステップ22）
   // renderEvents：鳴らさずに、曲を最後まで音のデータにする（MP3 書き出しの手順3）
   import { playPitch, loadInstruments, isLoaded, playEvents, scheduleMore, stopPlayback, setSoundType, getPlaybackTime, renderEvents } from "#lib/audio/sound.js";
-  import { buildEvents, secondsPerTick, isPizzAt, addCountIn, soundingPitches, noteSpanInMeasure } from "#lib/score/playback.js";
+  import { buildEvents, secondsPerTick, addCountIn, soundingPitches, noteSpanInMeasure } from "#lib/score/playback.js";
+  import { isPizzAt } from "#lib/score/editVoices.js"; // 声部2にも使える形（ステップ29）
   import {
     loadScore,
     saveScore,
@@ -615,7 +621,7 @@
     const key = now.map((h) => `${h.part}-${h.measure}-${h.note}`).join(",");
     if (key !== lastHighlightKey) {
       lastHighlightKey = key;
-      playingNotes = now.map((h) => ({ part: h.part, measure: h.measure, note: h.note }));
+      playingNotes = now.map((h) => ({ part: h.part, measure: h.measure, note: h.note, voice: h.voice })); // voice：声部（ステップ29）
     }
 
     // 次の画面の更新のときに、もう一度呼ぶ
@@ -1022,7 +1028,7 @@
   function handleSelect(newSelection, shift = false) {
     message = "";
     // Shift を押していたとき、または［範囲］が入っているとき（タブレット用）は、範囲を作る（ステップ12-8b）
-    if ((shift || rangeMode) && selection && newSelection && newSelection.part === selection.part) {
+    if ((shift || rangeMode) && selection && newSelection && newSelection.part === selection.part && (newSelection.voice === 2) === (selection.voice === 2)) {
       // 範囲は音符（主音）どうしで作るので、前打音を選んでいたら主音を選んだことにする（ステップ24-1）
       if (selection.grace) selection = withTopHead(score, mainPlace(selection));
       // 範囲のもう一方の端にする（選んでいる音そのものをクリックしたら範囲をやめる）
@@ -1057,11 +1063,112 @@
   }
 
   // ----------------------------------------------------------
+  // 関数：startTickOf
+  // 小節の中の、j 番目の音が始まる位置（小節の頭から何ティック目か）を返す（ステップ29）
+  //   notes … 小節の音の並び
+  //   j     … 何番目の音か
+  // ----------------------------------------------------------
+  function startTickOf(notes, j) {
+    let tick = 0;
+    for (let k = 0; k < j && k < notes.length; k++) tick = tick + noteTicks(notes[k]);
+    return tick;
+  }
+
+  // ----------------------------------------------------------
+  // 関数：indexAtTick
+  // 小節の中で、指定した位置（小節の頭から何ティック目か）にかかっている音の番号を返す（ステップ29）
+  // 声部を切り替えたときに、同じ時間の音を選ぶのに使う（見つからなければ 0）
+  // ----------------------------------------------------------
+  function indexAtTick(notes, tick) {
+    let position = 0;
+    for (let k = 0; k < notes.length; k++) {
+      const end = position + noteTicks(notes[k]);
+      if (tick < end) return k;
+      position = end;
+    }
+    return 0;
+  }
+
+  // 選んでいる小節（範囲なら範囲の小節）の、声部2があるか（［声部2を削除］を押せるか）（ステップ29）
+  let voice2Here = $derived.by(() => {
+    if (!selection) return false;
+    const part = score.parts[selection.part];
+    const from = range ? range.start.measure : selection.measure;
+    const to = range ? range.end.measure : selection.measure;
+    for (let m = from; m <= to; m++) if (hasVoice2(part.measures[m])) return true;
+    return false;
+  });
+
+  // ----------------------------------------------------------
+  // 関数：handleVoice
+  // 「音符」タブの［声部1］［声部2］が押されたとき：入力する声部を切り替える（ステップ29）
+  //   voiceNo … 1 か 2
+  // ・選んでいる音と同じ時間の、切り替え先の声部の音を選ぶ
+  // ・声部2がない小節で［声部2］を押したら、その小節に声部2（1拍ずつの休符）を作る（元に戻すで戻せる）
+  // ----------------------------------------------------------
+  function handleVoice(voiceNo) {
+    if (!selection) return;
+    message = "";
+    const measureData = score.parts[selection.part].measures[selection.measure];
+    const nowVoice = selection.voice === 2 ? 2 : 1;
+    if (nowVoice === voiceNo) return;
+    // いま選んでいる音が始まる位置
+    const tick = startTickOf(nowVoice === 2 ? measureData.notes2 : measureData.notes, selection.note);
+
+    if (voiceNo === 1) {
+      rangeEnd = null;
+      selection = { part: selection.part, measure: selection.measure, note: indexAtTick(measureData.notes, tick) };
+      return;
+    }
+    // 声部2へ
+    if (!hasVoice2(measureData)) {
+      // 声部2を作る：この小節に、小節の長さの休符を入れる
+      const newScore = {
+        ...score,
+        parts: score.parts.map((part, p) => {
+          if (p !== selection.part) return part;
+          return { ...part, measures: part.measures.map((measure, i) => (i === selection.measure ? { ...measure, notes2: emptyVoice2Notes(score, i) } : measure)) };
+        }),
+      };
+      rangeEnd = null;
+      commit(newScore, { part: selection.part, voice: 2, measure: selection.measure, note: indexAtTick(newScore.parts[selection.part].measures[selection.measure].notes2, tick) });
+      return;
+    }
+    rangeEnd = null;
+    selection = { part: selection.part, voice: 2, measure: selection.measure, note: indexAtTick(measureData.notes2, tick) };
+  }
+
+  // ----------------------------------------------------------
+  // 関数：handleDeleteVoice2
+  // 「音符」タブの［声部2を削除］が押されたとき：選んでいる小節（範囲なら範囲の小節）の声部2を消す（ステップ29）
+  // 選択は、同じ時間の声部1の音に移す。元に戻すで戻せる
+  // ----------------------------------------------------------
+  function handleDeleteVoice2() {
+    if (!selection || !voice2Here) return;
+    message = "";
+    const partIndex = selection.part;
+    const from = range ? range.start.measure : selection.measure;
+    const to = range ? range.end.measure : selection.measure;
+    const nowMeasure = score.parts[partIndex].measures[selection.measure];
+    const tick = startTickOf(selection.voice === 2 ? (nowMeasure.notes2 ?? []) : nowMeasure.notes, selection.note);
+    // 深く複製してから直す（cleanSpanners は音符の中身を直接書き換えるため、元の楽譜を壊さないように）
+    const newScore = cloneScore(score);
+    newScore.parts[partIndex].measures.forEach((measure, i) => {
+      if (i >= from && i <= to) delete measure.notes2;
+    });
+    // 声部2に付いていたスラー・松葉などの、相手がいなくなった印を外す
+    cleanSpanners(newScore.parts[partIndex]);
+    rangeEnd = null;
+    const newMeasure = newScore.parts[partIndex].measures[selection.measure];
+    commit(newScore, { part: partIndex, measure: selection.measure, note: indexAtTick(newMeasure.notes, tick) });
+  }
+
+  // ----------------------------------------------------------
   // 関数：samePlace
   // 2つの場所が同じかどうかを調べる
   // ----------------------------------------------------------
   function samePlace(a, b) {
-    return a.part === b.part && a.measure === b.measure && a.note === b.note;
+    return a.part === b.part && (a.voice === 2) === (b.voice === 2) && a.measure === b.measure && a.note === b.note; // 声部が違えば別の場所（ステップ29）
   }
 
   // ----------------------------------------------------------
@@ -2538,8 +2645,10 @@
       // 範囲が連符の途中までなら、連符全体に広げて選び直す（コピーする所が見えるように）（ステップ10-4）
       const target = expandToTuplets(score, range, selection);
       const single = target.start.measure === target.end.measure && target.start.note === target.end.note;
-      selection = { part: target.part, measure: target.start.measure, note: target.start.note };
-      rangeEnd = single ? null : { part: target.part, measure: target.end.measure, note: target.end.note };
+      // 声部2の範囲なら、voice: 2 も付ける（ステップ29）
+      const voiceMark = target.voice === 2 ? { voice: 2 } : {};
+      selection = { part: target.part, ...voiceMark, measure: target.start.measure, note: target.start.note };
+      rangeEnd = single ? null : { part: target.part, ...voiceMark, measure: target.end.measure, note: target.end.note };
 
       clipboard = copyNotes(score, range, selection);
       saveClipboard(clipboard); // ほかのタブでも貼り付けられるように保存する（ステップ13-1）
@@ -2859,6 +2968,11 @@
       onstem={handleStem}
       {rangeMode}
       onrangemode={handleRangeMode}
+      voice={selection?.voice === 2 ? 2 : 1}
+      canVoice={!!selection}
+      {voice2Here}
+      onvoice={handleVoice}
+      ondeletevoice2={handleDeleteVoice2}
       {chordMode}
       onchordmode={handleChordMode}
       {chordSelected}

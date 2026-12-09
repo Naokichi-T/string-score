@@ -159,26 +159,31 @@ export function needsGraceAccidental(pitch, key) {
 // ----------------------------------------------------------
 export function pruneCourtesy(score) {
   score.parts.forEach((part) => {
-    part.measures.forEach((measure, i) => {
-      const key = keyAt(score, i);
-      // 前の小節の最後の音が、タイでこの小節につながっているか
-      const prevNotes = i > 0 ? part.measures[i - 1].notes : [];
-      const last = prevNotes[prevNotes.length - 1];
-      const tiedIn = last && !last.rest && last.tie ? last : null;
+    // 声部1・声部2（あれば）の音の並びを、それぞれ見る（ステップ29）
+    ["notes", "notes2"].forEach((field) => {
+      part.measures.forEach((measure, i) => {
+        const notes = measure[field];
+        if (!notes) return; // 声部2がない小節
+        const key = keyAt(score, i);
+        // 前の小節の最後の音が、タイでこの小節につながっているか
+        const prevNotes = i > 0 ? (part.measures[i - 1][field] ?? []) : [];
+        const last = prevNotes[prevNotes.length - 1];
+        const tiedIn = last && !last.rest && last.tie ? last : null;
 
-      // 印がないものとして、記号を決める
-      const marks = computeAccidentals(measure.notes, key, tiedIn, false);
-      measure.notes.forEach((note, k) => {
-        // ふつうの音符・重音：決まりで記号が付く高さなら、印は要らない
-        notePitches(note).forEach((pitch, h) => {
-          if (pitch.courtesy && marks[k][h] !== null) delete pitch.courtesy;
-        });
-        // 前打音：調号と違う ♯♭♮ なら、印は要らない
-        if (note.grace) {
-          notePitches(note.grace).forEach((pitch) => {
-            if (pitch.courtesy && (pitch.alter ?? 0) !== keyAlters(key)[pitch.step]) delete pitch.courtesy;
+        // 印がないものとして、記号を決める
+        const marks = computeAccidentals(notes, key, tiedIn, false);
+        notes.forEach((note, k) => {
+          // ふつうの音符・重音：決まりで記号が付く高さなら、印は要らない
+          notePitches(note).forEach((pitch, h) => {
+            if (pitch.courtesy && marks[k][h] !== null) delete pitch.courtesy;
           });
-        }
+          // 前打音：調号と違う ♯♭♮ なら、印は要らない
+          if (note.grace) {
+            notePitches(note.grace).forEach((pitch) => {
+              if (pitch.courtesy && (pitch.alter ?? 0) !== keyAlters(key)[pitch.step]) delete pitch.courtesy;
+            });
+          }
+        });
       });
     });
   });

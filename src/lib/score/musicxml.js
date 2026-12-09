@@ -68,6 +68,8 @@ import {
   isContinuation, // 続きの小節か（途中の短い小節）
   measureOffset,
   showsMetronome, // ♩＝ を楽譜に出すか（テンポの言葉を増やした手直し d）
+  hasVoice2, // 声部2があるか（ステップ29）
+  measureLength, // 小節の長さ（<backup> の長さに使う）（ステップ29）
 } from "./model.js";
 import { measureBeamGroups, beamXmlValues } from "./beams.js"; // 連桁のつなぎ方（ステップ19-2）
 import { measureStemDirections } from "./stems.js"; // 決めた符尾の向き（ステップ22）
@@ -107,7 +109,8 @@ function scoreDivisions(score) {
   let divisions = 4; // 今までと同じ 4 から始める（16分音符＝1）
   score.parts.forEach((part) => {
     part.measures.forEach((measure) => {
-      measure.notes.forEach((note) => {
+      // 声部2（あれば）の音の長さも数える（ステップ29）
+      [...measure.notes, ...(measure.notes2 ?? [])].forEach((note) => {
         const need = QUARTER_TICKS / gcd(noteTicks(note), QUARTER_TICKS);
         // 最小公倍数 = a × b ÷ 最大公約数
         divisions = (divisions * need) / gcd(divisions, need);
@@ -506,7 +509,7 @@ function tempoXml(score) {
 //   書き出し用の音の pitch はその高さ、tie は「その高さが次の音へタイでつながるか」
 // 戻り値：XML の行の配列
 // ----------------------------------------------------------
-function noteXml(note, accidental, tieStop, divisions, tupletMark, measureRest = false, chordMember = false, beams = [], stem = null) {
+function noteXml(note, accidental, tieStop, divisions, tupletMark, measureRest = false, chordMember = false, beams = [], stem = null, voiceNo = 1) {
   const lines = [];
   lines.push("      <note>");
 
@@ -536,8 +539,8 @@ function noteXml(note, accidental, tieStop, divisions, tupletMark, measureRest =
   if (tieStop) lines.push(`        <tie type="stop"/>`);
   if (tieStart) lines.push(`        <tie type="start"/>`);
 
-  // 声部（このアプリは1パートに1声部だけなので、いつも 1）
-  lines.push("        <voice>1</voice>");
+  // 声部（1 か 2。ステップ29：声部2は同じパートの2つ目の声部）
+  lines.push(`        <voice>${voiceNo}</voice>`);
 
   // 音符の形（データの名前は MusicXML と同じなので、そのまま書ける）と付点
   // 小節まるごとの休符は、形を書かない（長さ <duration> だけで決まる。ほかのアプリもこの書き方で全休符を描く）（ステップ13-3）
@@ -619,7 +622,7 @@ const ALTER_TO_XML = { "-2": "flat-flat", "-1": "flat", 0: "natural", 1: "sharp"
 //   keySignature … その小節の調号
 // 戻り値：XML の行の配列
 // ----------------------------------------------------------
-function graceXml(note, keySignature) {
+function graceXml(note, keySignature, voiceNo = 1) {
   const grace = note.grace;
   const isShort = grace.type === "short";
   // 小さな音符の形
@@ -648,7 +651,7 @@ function graceXml(note, keySignature) {
     if (alter !== 0) lines.push(`          <alter>${alter}</alter>`);
     lines.push(`          <octave>${pitch.octave}</octave>`);
     lines.push("        </pitch>");
-    lines.push("        <voice>1</voice>");
+    lines.push(`        <voice>${voiceNo}</voice>`);
     lines.push(`        <type>${type}</type>`);
     // 臨時記号：調号どおりでなければ書く（注意の臨時記号：注意の記号の印があれば、調号どおりでも書く）
     if (needsGraceAccidental(pitch, keySignature)) {
@@ -1129,29 +1132,28 @@ function partXml(score, p, divisions) {
   const lines = [];
   lines.push(`  <part id="P${p + 1}">`);
 
-  let tiedIn = false; // 前の小節の最後の音から、タイでつながってきているか
-  let tiedInNote = null; // 前の小節の最後の音（タイでつながってきているときだけ。臨時記号を決めるのに使う）（ステップ14-1）
-
-  // グリッサンドの組を、先に全部探しておく（ステップ11-5c）
-  //   glissStarts … すべり始める音（glissando の付いた音）
-  //   glissStops  … その次の音（小節をまたいでもよい）
-  // 次が休符・次の音がない・タイが付いている音は、組にしない（書き出さない）
-  const glissStarts = new Set();
-  const glissStops = new Set();
-  const partNotes = part.measures.flatMap((measure) => measure.notes); // パートの音を、小節をまたいで1列に並べたもの
-  partNotes.forEach((note, k) => {
-    const next = partNotes[k + 1];
-    if (note.glissando && !note.rest && !note.tie && next && !next.rest) {
-      glissStarts.add(note);
-      glissStops.add(next);
-    }
-  });
-  // 松葉の番号を、先に全部決めておく（ステップ16-2）
-  const wedgeNumberMap = wedgeNumbers(partNotes);
-  // 保持線の番号も、先に全部決めておく（保持線）
-  const holdNumberMap = holdNumbers(partNotes);
+  // 声部ごとの書き出しの状態（声部1と声部2は、別々の音の並びとして、タイ・グリッサンド・松葉などの組を決める）（ステップ29）
+  //   partNotes … その声部の音を、小節をまたいで1列に並べたもの
+  //   glissStarts … すべり始める音、glissStops … その次の音（小節をまたいでもよい）。次が休符・次の音がない・タイが付いている音は、組にしない（ステップ11-5c）
+  //   wedgeNumberMap … 松葉の番号（ステップ16-2）、holdNumberMap … 保持線の番号
+  //   noteIndex … 今書いている音の番号（partNotes の中の番号）（ステップ14-3）
+  //   tiedIn … 前の小節の最後の音から、タイでつながってきているか
+  //   tiedInNote … 前の小節の最後の音（タイでつながってきているときだけ。臨時記号を決めるのに使う）（ステップ14-1）
+  const makeVoiceState = (notesOfMeasure) => {
+    const partNotes = part.measures.flatMap((measure) => notesOfMeasure(measure));
+    const glissStarts = new Set();
+    const glissStops = new Set();
+    partNotes.forEach((note, k) => {
+      const next = partNotes[k + 1];
+      if (note.glissando && !note.rest && !note.tie && next && !next.rest) {
+        glissStarts.add(note);
+        glissStops.add(next);
+      }
+    });
+    return { partNotes, glissStarts, glissStops, wedgeNumberMap: wedgeNumbers(partNotes), holdNumberMap: holdNumbers(partNotes), noteIndex: -1, tiedIn: false, tiedInNote: null };
+  };
+  const voiceStates = { 1: makeVoiceState((measure) => measure.notes), 2: makeVoiceState((measure) => measure.notes2 ?? []) };
   const lastIndex = part.measures.length - 1;
-  let noteIndex = -1; // パート全体で、今書いている音の番号（partNotes の中の番号）（ステップ14-3）
 
   // 1つ前の小節の拍子・調・音部記号（変わったかどうかを比べるため）（ステップ8-1b）
   let prevTime = null;
@@ -1199,79 +1201,97 @@ function partXml(score, p, divisions) {
     // 𝄋・𝄌・練習番号も、一番上のパートの小節の頭にだけ書く（ステップ11-7c・11-7d）
     if (p === 0) lines.push(...jumpStartXml(score, i));
 
-    // 臨時記号を、五線譜の表示と同じ決め方で決める
-    // （ステップ14-1：重音のため、高さごとの配列が返ってくる。ステップ14-3：高さごとに書く）
-    const accidentals = computeAccidentals(measure.notes, keyAt(score, i), tiedInNote);
+    // ----- 1つの声部の音符・休符を書く関数（ステップ29：声部1と声部2で、同じ書き方を使う） -----
+    //   voiceNo   … 1 か 2
+    //   notes     … その声部の、この小節の音の並び
+    //   twoVoices … この小節が2つの声部か（2つなら、符尾を声部1は上・声部2は下にそろえ、全休符の印は付けない）
+    const writeVoice = (voiceNo, notes, twoVoices) => {
+      const st = voiceStates[voiceNo]; // この声部の書き出しの状態
+      // 臨時記号を、五線譜の表示と同じ決め方で決める
+      // （ステップ14-1：重音のため、高さごとの配列が返ってくる。ステップ14-3：高さごとに書く）
+      const accidentals = computeAccidentals(notes, keyAt(score, i), st.tiedInNote);
 
-    // この小節の連符（ステップ10-5）
-    const groups = tupletGroups(measure.notes);
+      // この小節の連符（ステップ10-5）
+      const groups = tupletGroups(notes);
 
-    // この小節の連桁（画面と同じつなぎ方）と、音ごとに書く <beam> の中身（ステップ19-2）
-    const beamValues = beamXmlValues(measure.notes, measureBeamGroups(measure.notes, nowTime, measureOffset(score, i)));
+      // この小節の連桁（画面と同じつなぎ方）と、音ごとに書く <beam> の中身（ステップ19-2）
+      const beamValues = beamXmlValues(notes, measureBeamGroups(notes, nowTime, measureOffset(score, i)));
 
-    // この小節の、音ごとの決めた符尾の向き（画面と同じ決め方。連桁・連符のまとまりはそろえる）（ステップ22）
-    const stemDirs = measureStemDirections(measure.notes, nowTime, measureOffset(score, i));
+      // この小節の、音ごとの決めた符尾の向き（画面と同じ決め方。連桁・連符のまとまりはそろえる）（ステップ22）
+      // （ステップ29：2つの声部のときは、画面と同じく声部1は上向き・声部2は下向き）
+      const stemDirs = twoVoices ? notes.map(() => (voiceNo === 2 ? "down" : "up")) : measureStemDirections(notes, nowTime, measureOffset(score, i));
 
-    // 音符・休符
-    let prevTie = tiedIn; // 1つ前の音が、この音にタイでつながっているか
-    let prevTiedNote = tiedInNote; // 1つ前の音（タイでこの音につながっているときだけ。高さごとのタイの「ここまで」に使う）（ステップ14-3）
-    measure.notes.forEach((note, k) => {
-      noteIndex = noteIndex + 1; // パート全体での、この音の番号（次の音を探すのに使う）（ステップ14-3）
+      // 音符・休符
+      let prevTie = st.tiedIn; // 1つ前の音が、この音にタイでつながっているか
+      let prevTiedNote = st.tiedInNote; // 1つ前の音（タイでこの音につながっているときだけ。高さごとのタイの「ここまで」に使う）（ステップ14-3）
+      notes.forEach((note, k) => {
+        st.noteIndex = st.noteIndex + 1; // パート全体での、この音の番号（次の音を探すのに使う）（ステップ14-3）
 
-      // 連符の情報（連符でなければ null）（ステップ10-5）
-      // 括弧は、4分音符以上の連符か、休符が入っている連符に付ける（連桁で全部つながらないとき。画面の表示と同じ）
-      const group = groups.find((g) => g.start <= k && k <= g.end);
-      let tupletMark = null;
-      if (group) {
-        const members = measure.notes.slice(group.start, group.end + 1);
-        tupletMark = {
-          actual: group.actual,
-          normal: group.normal,
-          unit: group.unit, // 連符の1つ分の長さ（音の形とちがうときに <normal-type> を書く）（ステップ28）
-          start: k === group.start,
-          stop: k === group.end,
-          // ステップ28：長さのまじった連符があるので、1つ分の長さではなく、中の音で決める
-          //   （4分音符より長い音・休符が1つでもあれば、連桁で全部つながらないので括弧を付ける）
-          bracket: members.some((n) => n.rest || ["whole", "half", "quarter"].includes(n.duration)),
-        };
-      }
+        // 連符の情報（連符でなければ null）（ステップ10-5）
+        // 括弧は、4分音符以上の連符か、休符が入っている連符に付ける（連桁で全部つながらないとき。画面の表示と同じ）
+        const group = groups.find((g) => g.start <= k && k <= g.end);
+        let tupletMark = null;
+        if (group) {
+          const members = notes.slice(group.start, group.end + 1);
+          tupletMark = {
+            actual: group.actual,
+            normal: group.normal,
+            unit: group.unit, // 連符の1つ分の長さ（音の形とちがうときに <normal-type> を書く）（ステップ28）
+            start: k === group.start,
+            stop: k === group.end,
+            // ステップ28：長さのまじった連符があるので、1つ分の長さではなく、中の音で決める
+            //   （4分音符より長い音・休符が1つでもあれば、連桁で全部つながらないので括弧を付ける）
+            bracket: members.some((n) => n.rest || ["whole", "half", "quarter"].includes(n.duration)),
+          };
+        }
 
-      const wedgeNumber = wedgeNumberMap.get(note) ?? {}; // この音符の松葉の番号（ステップ16-2）
-      const holdNumber = holdNumberMap.get(note) ?? {}; // この音符の保持線の番号（保持線）
-      lines.push(...directionsBeforeXml(note, wedgeNumber, holdNumber)); // 強弱・pizz.・松葉の始まり（ステップ8-2）・保持線の始まり
-      // グリッサンドの組なら、書き出すときだけの印（glissStart・glissStop）を付けたものを渡す（ステップ11-5c）
-      const xmlNote = glissStarts.has(note) || glissStops.has(note) ? { ...note, glissStart: glissStarts.has(note), glissStop: glissStops.has(note) } : note;
-      // 前打音があれば、主音のすぐ前に小さな音符を書く（ステップ11-8b）
-      // （ステップ24-3：重音の主音にも書く。2音トレモロには前打音を付けない決まり（ステップ15-4）なので、ここには来ない）
-      if (!note.rest && note.grace) lines.push(...graceXml(note, keyAt(score, i)));
+        const wedgeNumber = st.wedgeNumberMap.get(note) ?? {}; // この音符の松葉の番号（ステップ16-2）
+        const holdNumber = st.holdNumberMap.get(note) ?? {}; // この音符の保持線の番号（保持線）
+        lines.push(...directionsBeforeXml(note, wedgeNumber, holdNumber)); // 強弱・pizz.・松葉の始まり（ステップ8-2）・保持線の始まり
+        // グリッサンドの組なら、書き出すときだけの印（glissStart・glissStop）を付けたものを渡す（ステップ11-5c）
+        const xmlNote = st.glissStarts.has(note) || st.glissStops.has(note) ? { ...note, glissStart: st.glissStarts.has(note), glissStop: st.glissStops.has(note) } : note;
+        // 前打音があれば、主音のすぐ前に小さな音符を書く（ステップ11-8b）
+        // （ステップ24-3：重音の主音にも書く。2音トレモロには前打音を付けない決まり（ステップ15-4）なので、ここには来ない）
+        if (!note.rest && note.grace) lines.push(...graceXml(note, keyAt(score, i), voiceNo));
 
-      if (note.rest) {
-        // 休符：今までどおり（小節まるごとの休符なら、その印も渡す（ステップ13-3））
-        lines.push(...noteXml(xmlNote, null, false, divisions, tupletMark, isMeasureRest(measure.notes)));
-      } else if (isAlternate(note)) {
-        // 2音トレモロ：2つの音符の組にして書く（下の音 → 上の音）（ステップ14-6b）
-        // 臨時記号は、高さごと（低い順）に決めたものを、それぞれに付ける
-        alternateParts(xmlNote).forEach((piece, h) => {
-          // 決めた符尾の向きは、2つの音符の両方に書く（ステップ22）
-          lines.push(...noteXml(piece, accidentals[k][h] ?? null, false, divisions, ALTERNATE_TIME, false, false, [], stemDirs[k]));
-        });
-      } else {
-        // 音符：高さごとに <note> を書く（重音でなければ1つだけ）（ステップ14-3）
-        const nextNote = partNotes[noteIndex + 1] ?? null;
-        chordParts(xmlNote, prevTie ? prevTiedNote : null, nextNote).forEach((piece, h) => {
-          // 2つ目からの音は <chord/> を付け、連符の始まり・終わりの印は書かない（1つ目に書く）
-          const mark = tupletMark && h > 0 ? { ...tupletMark, start: false, stop: false } : tupletMark;
-          // 連桁は、重音の1つ目の <note> にだけ書く決まり（ステップ19-2）
-          // 決めた符尾の向きは、重音の全部の <note> に書く（ステップ22）
-          lines.push(...noteXml(piece.note, accidentals[k][h] ?? null, piece.tieStop, divisions, mark, false, h > 0, h === 0 ? beamValues[k] : [], stemDirs[k]));
-        });
-      }
-      lines.push(...directionsAfterXml(note, wedgeNumber, holdNumber)); // 松葉の終わり（ステップ8-2。ステップ16-2：音符の下だけの松葉の終わりも）・保持線の終わり
-      prevTie = !note.rest && !!note.tie;
-      prevTiedNote = prevTie ? note : null;
-    });
-    tiedIn = prevTie; // 次の小節へ引き継ぐ
-    tiedInNote = prevTiedNote; // 次の小節の臨時記号・タイのために引き継ぐ（ステップ14-1）
+        if (note.rest) {
+          // 休符：今までどおり（小節まるごとの休符なら、その印も渡す（ステップ13-3））
+          lines.push(...noteXml(xmlNote, null, false, divisions, tupletMark, !twoVoices && isMeasureRest(notes), false, [], null, voiceNo));
+        } else if (isAlternate(note)) {
+          // 2音トレモロ：2つの音符の組にして書く（下の音 → 上の音）（ステップ14-6b）
+          // 臨時記号は、高さごと（低い順）に決めたものを、それぞれに付ける
+          alternateParts(xmlNote).forEach((piece, h) => {
+            // 決めた符尾の向きは、2つの音符の両方に書く（ステップ22）
+            lines.push(...noteXml(piece, accidentals[k][h] ?? null, false, divisions, ALTERNATE_TIME, false, false, [], stemDirs[k], voiceNo));
+          });
+        } else {
+          // 音符：高さごとに <note> を書く（重音でなければ1つだけ）（ステップ14-3）
+          const nextNote = st.partNotes[st.noteIndex + 1] ?? null;
+          chordParts(xmlNote, prevTie ? prevTiedNote : null, nextNote).forEach((piece, h) => {
+            // 2つ目からの音は <chord/> を付け、連符の始まり・終わりの印は書かない（1つ目に書く）
+            const mark = tupletMark && h > 0 ? { ...tupletMark, start: false, stop: false } : tupletMark;
+            // 連桁は、重音の1つ目の <note> にだけ書く決まり（ステップ19-2）
+            // 決めた符尾の向きは、重音の全部の <note> に書く（ステップ22）
+            lines.push(...noteXml(piece.note, accidentals[k][h] ?? null, piece.tieStop, divisions, mark, false, h > 0, h === 0 ? beamValues[k] : [], stemDirs[k], voiceNo));
+          });
+        }
+        lines.push(...directionsAfterXml(note, wedgeNumber, holdNumber)); // 松葉の終わり（ステップ8-2。ステップ16-2：音符の下だけの松葉の終わりも）・保持線の終わり
+        prevTie = !note.rest && !!note.tie;
+        prevTiedNote = prevTie ? note : null;
+      });
+      st.tiedIn = prevTie; // 次の小節へ引き継ぐ
+      st.tiedInNote = prevTiedNote; // 次の小節の臨時記号・タイのために引き継ぐ（ステップ14-1）
+    };
+
+    // 声部1を書く。声部2がある小節は、<backup>（小節の頭に戻る印）のあとに声部2を書く（ステップ29）
+    const twoVoices = hasVoice2(measure);
+    writeVoice(1, measure.notes, twoVoices);
+    if (twoVoices) {
+      lines.push("      <backup>");
+      lines.push(`        <duration>${(measureLength(score, i) * divisions) / QUARTER_TICKS}</duration>`);
+      lines.push("      </backup>");
+      writeVoice(2, measure.notes2, true);
+    }
 
     // rit.・accel. の範囲の終わりの小節なら、最後の音のあとに点線の終わりを書く（一番上のパートだけ）（ステップ11-6c）
     // （自由な文字のテンポの指示：点線を引かないものは、終わりも書かない）
