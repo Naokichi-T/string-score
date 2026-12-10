@@ -243,6 +243,7 @@ const F = "\uE522"; // 強弱記号の f
 const S = "\uE524"; // 強弱記号の s
 
 export const DYNAMICS = {
+  ppp: { label: "ピアニッシッシモ", glyph: P + P + P, musicxml: "ppp" }, // pppp はまだない
   pp: { label: "ピアニッシモ", glyph: P + P, musicxml: "pp" },
   p: { label: "ピアノ", glyph: P, musicxml: "p" },
   mp: { label: "メゾピアノ", glyph: M + P, musicxml: "mp" },
