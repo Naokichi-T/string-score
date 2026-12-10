@@ -44,6 +44,7 @@ const DYNAMIC_VELOCITY = {
   mf: 80,
   f: 100,
   ff: 118,
+  fff: 127, // MIDI の強さの上限（fff）
 };
 
 // sf（スフォルツァンド）：その音だけ強くする強さ（そのあとは前の強さに戻る）
@@ -81,7 +82,7 @@ const FERMATA_RATE = 2;
 
 // 強弱の段階（弱い順）（ステップ6-3d）
 // 松葉の終わりに強弱記号がないとき、ここから2段階上げる・下げる
-const DYNAMIC_LEVELS = ["pp", "p", "mp", "mf", "f", "ff"];
+const DYNAMIC_LEVELS = ["pp", "p", "mp", "mf", "f", "ff", "fff"];
 
 // 松葉の終わりに強弱記号がないとき、何段階変えるか
 const WEDGE_STEPS = 2;
@@ -114,7 +115,7 @@ function applyDynamic(dynamic, current) {
     return { velocity: FP_VELOCITY, next: FP_AFTER };
   }
   if (dynamic && DYNAMIC_VELOCITY[dynamic] !== undefined) {
-    // pp〜ff：その音から強弱が変わる
+    // pp〜fff：その音から強弱が変わる
     return { velocity: DYNAMIC_VELOCITY[dynamic], next: dynamic };
   }
   // 強弱記号なし：今の強弱のまま
@@ -421,10 +422,10 @@ export function isPizzAt(score, position) {
 
 // ----------------------------------------------------------
 // 関数：stepLevel
-// 強弱を何段階か上げる・下げる（pp より下・ff より上には行かない）（ステップ6-3d）
+// 強弱を何段階か上げる・下げる（pp より下・fff より上には行かない）（ステップ6-3d）
 //   dynamic … 今の強弱（"mf" など）
 //   steps   … 上げる段階の数（マイナスなら下げる）
-// 例：("mf", 2) → "ff"、("mf", -2) → "p"、("f", 2) → "ff"
+// 例：("mf", 2) → "ff"、("mf", -2) → "p"、("f", 2) → "fff"
 // ----------------------------------------------------------
 function stepLevel(dynamic, steps) {
   const index = DYNAMIC_LEVELS.indexOf(dynamic);
@@ -440,7 +441,7 @@ function stepLevel(dynamic, steps) {
 //   after は松葉の終わりの音にだけ入る（終わりの音に強弱記号がないとき、そこから続く強弱）
 // 決め方
 //   ・始まりの強さ ＝ 始まりの音の強さ（今の強弱）
-//   ・終わりの強さ ＝ 終わりの音に強弱記号（pp〜ff）があればその強さ
+//   ・終わりの強さ ＝ 終わりの音に強弱記号（pp〜fff）があればその強さ
 //                    なければ ＜ は2段階上、＞ は2段階下
 //   ・間の音は、始まりの音からの時間の割合で、だんだん変える
 // ----------------------------------------------------------

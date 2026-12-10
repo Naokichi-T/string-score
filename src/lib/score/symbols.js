@@ -249,6 +249,7 @@ export const DYNAMICS = {
   mf: { label: "メゾフォルテ", glyph: M + F, musicxml: "mf" },
   f: { label: "フォルテ", glyph: F, musicxml: "f" },
   ff: { label: "フォルティッシモ", glyph: F + F, musicxml: "ff" },
+  fff: { label: "フォルティッシッシモ", glyph: F + F + F, musicxml: "fff" }, // ffff はまだない（強弱を足すときは、ここと playback.js の強さの表・段階に足す）
   sf: { label: "スフォルツァンド", glyph: S + F, musicxml: "sf" },
   fp: { label: "フォルテピアノ", glyph: F + P, musicxml: "fp" },
 };

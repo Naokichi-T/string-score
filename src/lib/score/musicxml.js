@@ -915,7 +915,7 @@ function holdStopXml(number) {
 function directionsBeforeXml(note, numbers = {}, holds = {}) {
   const lines = [];
 
-  // 強弱（pp〜ff・sf・fp）：五線の下に書く
+  // 強弱（pp〜fff・sf・fp）：五線の下に書く
   if (note.dynamic) {
     lines.push(`      <direction placement="below">`);
     lines.push("        <direction-type>");
