@@ -5,6 +5,7 @@
   // （ステップ12-3 で追加）
   // ==========================================================
   import { mixerOf } from "#lib/score/mixer.js";
+  import { MAX_COUNT_IN_BARS, clampCountInBars } from "#lib/score/playback.js";
 
   // 親から受け取るもの
   //   parts   … パートの一覧（楽譜データの parts）
@@ -13,13 +14,36 @@
   //             例：onmixer("pk2qyyj3f", { volume: 80 }, false)、onmixer("pk2qyyj3f", { mute: true })
   //             変え終わったか：つまみを動かしている途中は false、離したときは true（省略したら true）（ステップ12-3b）
   //             （再生中に変え終わったら、親が今の小節から鳴らし直す）
-  //   metronome   … メトロノームの設定 { on: 鳴らすか, volume: 音量 0〜100, countIn: カウントインを入れるか }（ステップ12-4a・12-4b）
+  //   metronome   … メトロノームの設定 { on: 鳴らすか, volume: 音量 0〜100, countIn: カウントインを入れるか, countInBars: カウントインの小節数 1〜8 }（ステップ12-4a・12-4b）
   //   onmetronome … メトロノームの設定が変わったときに呼ぶ関数（変えた項目と、変え終わったかを渡す）（ステップ12-4a）
   //                 例：onmetronome({ on: true })、onmetronome({ volume: 50 }, false)
   //   repeatOn   … 区間リピートが入っているか（ステップ12-5b）
   //   repeatText … くり返す範囲の文字（例："3〜5小節目"・"3小節目 3つ目〜5小節目 2つ目"）（ステップ12-5b）
   //   onrepeat   … ［区間リピート］が押されたときに呼ぶ関数（ステップ12-5b）
-  let { parts = [], mixer = {}, onmixer = () => {}, metronome = { on: false, volume: 70 }, onmetronome = () => {}, repeatOn = false, repeatText = "", onrepeat = () => {} } = $props();
+  let {
+    parts = [],
+    mixer = {},
+    onmixer = () => {},
+    metronome = { on: false, volume: 70, countIn: false, countInBars: 1 },
+    onmetronome = () => {},
+    repeatOn = false,
+    repeatText = "",
+    onrepeat = () => {},
+  } = $props();
+
+  // カウントインの小節数（古い保存データなどで未設定でも 1〜8 の整数にそろえる）
+  let countInBars = $derived(clampCountInBars(metronome.countInBars));
+
+  // ----------------------------------------------------------
+  // 関数：changeCountInBars
+  // カウントインの小節数を、［−］［＋］で増減する
+  //   delta … 増やす量（−1 か +1）
+  // 1〜上限の範囲を出ないようにして、親に知らせる（ボタンは1回押すごとに変え終わりなので final は省略 ＝ true）
+  // ----------------------------------------------------------
+  function changeCountInBars(delta) {
+    const next = clampCountInBars(countInBars + delta);
+    if (next !== countInBars) onmetronome({ countInBars: next });
+  }
 
   // どれか1つでもソロになっているか（なっていれば、ソロでないパートは鳴らない）
   let anySolo = $derived(parts.some((part) => mixerOf(mixer, part.id).solo));
@@ -79,10 +103,25 @@
       class="switch"
       class:on={metronome.countIn}
       onclick={() => onmetronome({ countIn: !metronome.countIn })}
-      title="再生の前に、1小節ぶんクリックだけを鳴らす（再生中に設定を変えて鳴らし直すときは入れない）"
+      title="再生の前に、決めた小節ぶんクリックだけを鳴らす（再生中に設定を変えて鳴らし直すときは入れない）"
     >
       カウントイン
     </button>
+
+    <!-- カウントインの小節数（［−］［＋］で 1〜8。カウントインが切のときはうすくする）（カウントインの小節数を変えられるようにした手直し） -->
+    <span class="count-bars" class:off={!metronome.countIn}>
+      <button class="step" onclick={() => changeCountInBars(-1)} disabled={countInBars <= 1} aria-label="カウントインの小節数を減らす" title="カウントインを1小節減らす"> − </button>
+      <span class="bars-text">{countInBars}小節</span>
+      <button
+        class="step"
+        onclick={() => changeCountInBars(1)}
+        disabled={countInBars >= MAX_COUNT_IN_BARS}
+        aria-label="カウントインの小節数を増やす"
+        title="カウントインを1小節増やす（再生音楽に合わせるとき、楽器を構える時間に）"
+      >
+        ＋
+      </button>
+    </span>
 
     <!-- クリックの音量（パートのつまみと同じしくみ） -->
     <input
@@ -186,6 +225,36 @@
     background: #2563eb;
     border-color: #2563eb;
     color: #fff;
+  }
+  /* カウントインの小節数の［−］［＋］と数字（カウントインの小節数を変えられるようにした手直し） */
+  .count-bars {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+  /* カウントインが切のときは、うすくして「今は使われない」と分かるようにする（押して設定を変えることはできる） */
+  .count-bars.off {
+    opacity: 0.5;
+  }
+  .step {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    font-size: 16px;
+    border: 1px solid #ccc;
+    border-radius: 4px;
+    background: #fff;
+    cursor: pointer;
+  }
+  .step:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+  .bars-text {
+    font-size: 13px;
+    min-width: 44px; /* 桁が変わっても、行の幅が動かないように */
+    text-align: center;
+    color: #444;
   }
   /* くり返す範囲の文字（ステップ12-5b） */
   .repeat-range {

@@ -1499,12 +1499,29 @@ export function beatTicks(time) {
   return unit;
 }
 
+// カウントインの小節数の上限（設定のボタンでも使う）
+export const MAX_COUNT_IN_BARS = 8;
+
+// ----------------------------------------------------------
+// 関数：clampCountInBars
+// カウントインの小節数を、1〜MAX_COUNT_IN_BARS の整数に直す
+//   value … 小節数の候補（保存データや入力から来た値。数字でなければ 1 にする）
+// 戻り値：1〜MAX_COUNT_IN_BARS の整数
+// ----------------------------------------------------------
+export function clampCountInBars(value) {
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n)) return 1;
+  return Math.min(MAX_COUNT_IN_BARS, Math.max(1, n));
+}
+
 // ----------------------------------------------------------
 // 関数：addCountIn
-// buildEvents の結果の前に、カウントイン（1小節ぶんのクリックだけの前打ち）を足す（ステップ12-4b）
+// buildEvents の結果の前に、カウントイン（指定した小節ぶんのクリックだけの前打ち。ふつうは1小節）を足す（ステップ12-4b）
 //   result       … buildEvents の結果
 //   score        … 楽譜データ
-//   startMeasure … 再生を始める小節（この小節の拍子で1小節ぶん数える）
+//   startMeasure … 再生を始める小節（この小節の拍子で数える）
+//   bars         … 何小節ぶん数えるか（省略したら 1。1〜MAX_COUNT_IN_BARS の整数に直して使う）
+//                  （カウントインの小節数を変えられるようにした手直し：再生音楽に合わせて練習するとき、楽器を構える時間をとるため）
 // （ステップ15-2：アウフタクトから再生するとき）
 //   1小節ぶん数えてから、アウフタクトが始まる拍まで続けて数える（＝ 1小節 ＋ offset の長さ）
 //   例：4/4・1拍のアウフタクト → 「1 2 3 4 | 1 2 3」と数えて、4拍目からアウフタクトが鳴る
@@ -1518,25 +1535,27 @@ export function beatTicks(time) {
 //   アウフタクトと同じく、1小節数えてから、始める所まで続けて数える
 //   例：4/4 で3拍目から始める → 「1 2 3 4 | 1 2」と数えて、3拍目から鳴る
 // ----------------------------------------------------------
-export function addCountIn(result, score, startMeasure, startOffset = 0) {
+export function addCountIn(result, score, startMeasure, startOffset = 0, bars = 1) {
   const time = timeAt(score, startMeasure);
   // 始める小節のテンポに合わせて、伸び縮みさせる（ステップ11-6a）
   // （拍を数えるのは伸び縮みさせる前の数で行い、クリックの時刻だけ倍にする。小数の足し算の誤差で、拍が1つ増えないようにするため）
   const factor = makeTempoWarp(score, startMeasure, [startMeasure]).factorAt(0);
   const full = measureTicks(time); // 拍子どおりの1小節の長さ
-  // 数える長さ（伸び縮みさせる前）：1小節 ＋ アウフタクトが始まる位置まで（アウフタクトでなければ 1小節だけ）（ステップ15-2）
+  // 数える小節数：整数に丸めて 1〜上限 に収める（数字でない・小数・範囲外の値が来ても、おかしな長さにしない）
+  const countBars = clampCountInBars(bars);
+  // 数える長さ（伸び縮みさせる前）：指定の小節数 ＋ アウフタクトが始まる位置まで（アウフタクトでなければ小節数だけ）（ステップ15-2）
   // ＋ 小節の途中から始めるときは、始める所まで（区間リピートを音符から音符までにする）
-  const countTicks = full + measureOffset(score, startMeasure) + startOffset;
+  const countTicks = full * countBars + measureOffset(score, startMeasure) + startOffset;
   const length = countTicks * factor; // カウントインの長さ
   const beat = beatTicks(time); // 1拍の長さ（伸び縮みさせる前）
 
-  // カウントインのクリック（小節の頭の拍は strong）
+  // カウントインのクリック（各小節の頭の拍は strong）
   const countInClicks = [];
   for (let b = 0; b < countTicks; b = b + beat) {
     countInClicks.push({ startTick: b * factor, strong: b % full === 0 });
   }
 
-  // 時刻を1小節ぶん後ろにずらした、新しいものを作る（もとの result は変えない）
+  // 時刻をカウントインの長さぶん後ろにずらした、新しいものを作る（もとの result は変えない）
   return {
     events: result.events.map((event) => ({ ...event, startTick: event.startTick + length })),
     totalTicks: result.totalTicks + length,

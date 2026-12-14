@@ -171,7 +171,7 @@
     onrepeat = () => {},
     mixer = {},
     onmixer = () => {},
-    metronome = { on: false, volume: 70 },
+    metronome = { on: false, volume: 70, countIn: false, countInBars: 1 },
     onmetronome = () => {},
     canTuplet = false,
     ontuplet = () => {},

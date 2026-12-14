@@ -140,7 +140,7 @@
   import { stemState, canChangeStem, setStem } from "#lib/score/editVoices.js"; // 符尾の向きを決める（ステップ22）
   // renderEvents：鳴らさずに、曲を最後まで音のデータにする（MP3 書き出しの手順3）
   import { playPitch, loadInstruments, isLoaded, playEvents, scheduleMore, stopPlayback, setSoundType, getPlaybackTime, renderEvents } from "#lib/audio/sound.js";
-  import { buildEvents, secondsPerTick, addCountIn, soundingPitches, noteSpanInMeasure } from "#lib/score/playback.js";
+  import { buildEvents, secondsPerTick, addCountIn, clampCountInBars, soundingPitches, noteSpanInMeasure } from "#lib/score/playback.js";
   import { isPizzAt } from "#lib/score/editVoices.js"; // 声部2にも使える形（ステップ29）
   import {
     loadScore,
@@ -411,9 +411,10 @@
     saveSetting("tabsCollapsed", tabsCollapsed);
   }
 
-  // メトロノームの設定 { on: 鳴らすか, volume: 音量 0〜100, countIn: カウントインを入れるか }（ステップ12-4a・12-4b）
+  // メトロノームの設定 { on: 鳴らすか, volume: 音量 0〜100, countIn: カウントインを入れるか, countInBars: カウントインの小節数 1〜8 }（ステップ12-4a・12-4b）
   // アプリ全体で1つ（音の種類と同じく、設定として保存する）。ページを開いたときに読み込む
-  let metronome = $state({ on: false, volume: 70, countIn: false });
+  // （カウントインの小節数を変えられるようにした手直し：countInBars を足した。保存データにないときは 1 小節）
+  let metronome = $state({ on: false, volume: 70, countIn: false, countInBars: 1 });
 
   // ----------------------------------------------------------
   // 関数：handleMetronome
@@ -776,6 +777,8 @@
     const savedMetronome = loadSettings().metronome;
     if (savedMetronome && typeof savedMetronome === "object") {
       metronome = { ...metronome, ...savedMetronome };
+      // 小節数は、保存データが古い・おかしいときも 1〜8 の整数にそろえる
+      metronome.countInBars = clampCountInBars(metronome.countInBars);
     }
 
     // 前に決めた拍の線の入・切を読み込む（保存していなければ切のまま）（ステップ12-7）
@@ -2360,11 +2363,11 @@
     // 楽譜を、鳴らす音の一覧に直す（「再生」タブの設定も渡す。くり返すときは範囲の終わりまで）
     // （区間リピートでも記号をたどる手直し：範囲の頭も渡す。範囲の途中から鳴らし直しても、範囲の頭までは :‖ で戻れる）
     let result = buildEvents(score, startMeasure, mixer, repeat ? repeat.end : null, startOffset, endOffset, repeat ? repeat.start : null);
-    // カウントインが入っていれば、前に1小節ぶん足す（ステップ12-4b）
-    // （小節の途中から始めるときは、1小節数えてから始める所まで続けて数える）
+    // カウントインが入っていれば、設定した小節ぶん前に足す（ステップ12-4b）
+    // （小節の途中から始めるときは、設定した小節数を数えてから始める所まで続けて数える）
     let countInClicks = [];
     if (allowCountIn && metronome.countIn) {
-      result = addCountIn(result, score, startMeasure, startOffset);
+      result = addCountIn(result, score, startMeasure, startOffset, metronome.countInBars);
       countInClicks = result.countInClicks;
     }
     // 鳴らすクリック：カウントイン＋メトロノーム（切のときは鳴らさない）（ステップ12-4a・12-4b）
@@ -2507,7 +2510,7 @@
     let result = buildEvents(score, 0, mixer);
     let countInClicks = [];
     if (metronome.countIn) {
-      result = addCountIn(result, score, 0, 0);
+      result = addCountIn(result, score, 0, 0, metronome.countInBars);
       countInClicks = result.countInClicks;
     }
     const clicks = [...countInClicks, ...(metronome.on ? result.clicks : [])];
