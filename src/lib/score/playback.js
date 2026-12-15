@@ -591,10 +591,16 @@ const ARPEGGIO_SECONDS = 0.06;
 // （バイオリンは3音・4音を同時にのばせないので、下の2音を短く弾いてから上の2音をのばす）
 const BROKEN_CHORD_TICKS = TICKS_PER_16TH;
 
+// 3音・4音の重音で、上の音を遅らせて鳴らし始める長さ（ティック）：64分音符1つ分（16分音符の4分の1）
+// （前は下の音を鳴らす長さ（16分音符）と同じだけ遅らせていたが、8分音符の和音だと音符の半分も遅れて、ズレて聞こえた。
+//   和音をさっとずらして弾くくらいの小さな遅れにする：テンポ60で約60ミリ秒、テンポ120で約30ミリ秒）
+const BROKEN_LATE_TICKS = TICKS_PER_16TH / 4;
+
 // ----------------------------------------------------------
 // 重音（3音・4音）の鳴らし方の設定（重音の鳴らし方を選べるようにした手直し）
 //   "together" … 全部の音を、頭から同時に鳴らす（初期値。楽譜に書いてあるとおりに鳴る）
-//   "stringy"  … 弦楽器の弾き方に近づける（下の2音を短く → 上の2音をのばす。上の音は少し遅れて入る）
+//   "stringy"  … 弦楽器の弾き方に近づける（下の2音を短く → 上の2音をのばす。上の音は64分音符ぶんだけ遅れて入る）
+//                 ただしスタッカートの付いた和音は、ずらさず全部同時に鳴らす
 // アプリ全体で1つ（edit/+page.svelte が、保存してある設定を読んだり、「再生」タブで変わったりしたときに setChordStyle で知らせる）
 // （buildEvents の呼び出し箇所を増やさないよう、sound.js の setSoundType と同じように、このファイルの中で覚えておく）
 // ----------------------------------------------------------
@@ -625,7 +631,7 @@ export function getChordStyle() {
 //   count … 重音の音の数
 // 戻り値：
 //   "short" … 下の2音のうち、上の2音に入らない音：頭で短く鳴らす
-//   "late"  … 上の2音のうち、下の2音に入らない音：少し遅れて鳴らし始め、のばす
+//   "late"  … 上の2音のうち、下の2音に入らない音：少し（BROKEN_LATE_TICKS）遅れて鳴らし始め、のばす
 //   "full"  … 下の2音にも上の2音にも入る音（3音のまん中）：頭から鳴らし、のばす
 // 例：4音 → [short, short, late, late]、3音 → [short, full, late]
 // ----------------------------------------------------------
@@ -1254,7 +1260,10 @@ function buildEventsCore(score, startMeasure, mixer = {}, endMeasure = null, sta
         // 弦楽器の弾き方で鳴らすか：設定が "stringy" で、アルペジオがなく、3音以上の重音で、はじく音・トレモロでないとき（ステップ14-4a）
         // （ステップ24-2：前打音のある重音は、前打音で主音の頭を借りるので、この弾き方にはしない）
         // （重音の鳴らし方を選べるようにした手直し：初期値の "together" では、弦楽器の弾き方にせず、全部の音を同時に鳴らす）
-        const broken = chordStyle === "stringy" && !note.arpeggio && !note.grace && pitches.length >= 3 && !plucked && !note.tremolo;
+        // （スタッカート・スタッカーティシモの付いた和音は、全部の音が短く切れるので、ずらさず全部同時に鳴らす）
+        //  （MusicXML では、スタッカートが和音の一番下の音にだけ付いていることがあるが、取り込みの時点で和音全体（音符1つ）の記号になっている）
+        const shortChord = articulations.includes("staccato") || articulations.includes("staccatissimo");
+        const broken = chordStyle === "stringy" && !shortChord && !note.arpeggio && !note.grace && pitches.length >= 3 && !plucked && !note.tremolo;
         // 前打音を鳴らす長さ（ティック）と、前打音の音をもう作ったか（重音の主音でも、前打音の音は1回だけ作る）（ステップ24-2）
         const graceTicks = note.grace ? graceLength(note, length) : 0;
         let graceDone = false;
@@ -1310,11 +1319,13 @@ function buildEventsCore(score, startMeasure, mixer = {}, endMeasure = null, sta
               event.fermataEnd = false;
             } else if (role === "late") {
               // 少し遅れて鳴らし始める（終わりは同じ）
-              event.startTick = event.startTick + brokenTicks;
-              event.ticks = event.ticks - brokenTicks;
+              // 遅れは BROKEN_LATE_TICKS（64分音符ぶん）。とても短い音符でも、下の音を鳴らす長さ（brokenTicks）より長くは遅らせない
+              const lateTicks = Math.min(BROKEN_LATE_TICKS, brokenTicks);
+              event.startTick = event.startTick + lateTicks;
+              event.ticks = event.ticks - lateTicks;
               // 遅れて始めたあとの長さ（楽譜の長さ - 遅れた分）に、同じ割合（gate）をかけた長さも候補にする
-              // （直す前は「soundLength - brokenTicks」だけだったので、スタッカートの短い音符では、上の音がほぼ0の長さになって聞こえなかった）
-              event.soundTicks = Math.max(soundLength - brokenTicks, (length - brokenTicks) * gate, 1);
+              // （直す前は「soundLength - 遅れた分」だけだったので、スタッカートの短い音符では、上の音がほぼ0の長さになって聞こえなかった）
+              event.soundTicks = Math.max(soundLength - lateTicks, (length - lateTicks) * gate, 1);
             }
             // 前打音：主音の頭の一部を借りて、先に前打音を鳴らす（ステップ11-8a）
             //   短前打音 … 32分音符の長さ（主音が短いときは、主音の半分まで）
