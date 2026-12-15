@@ -6,6 +6,7 @@
   // ・楽譜データや選択中の場所が変わったら描き直す
   // ・音符がクリックされたら、親に知らせる（onselect）
   // （ステップ6-2：再生中に鳴っている音符を緑にする。その段が画面の外なら、見えるところまでスクロールする）
+  // （再生している段の次の段も見えるようにした手直し：次の段が画面の外にはみ出すときも、段が替わったところでスクロールする）
   // （ステップ12-6a：表示するパートだけを描けるようにした。visibleParts で選ぶ）
   // （ステップ14-2：重音の玉をクリックしたら、その玉（クリックした高さにいちばん近い玉）を選ぶ）
   //   ・表示するパートだけの「見せる用の楽譜」を作って描く（楽譜データそのものは変えない）
@@ -14,6 +15,7 @@
   // ==========================================================
   import { onMount } from "svelte";
   import { renderScore } from "#lib/score/render.js";
+  import { playingScrollAmount } from "#lib/score/followScroll.js"; // 再生中の自動スクロールの量を決める計算（次の段も見えるようにした手直し）
 
   // 親から受け取るもの
   //   score        … 楽譜データ
@@ -56,6 +58,10 @@
   // 最後に描いたときの、音符ごとの当たり判定の四角
   let hitBoxes = [];
 
+  // 最後に描いたときの、段ごとの上端・下端の高さ（休符だけの段も入っている。再生中の「次の段」を調べるのに使う）
+  let lineTops = [];
+  let lineBottoms = [];
+
   // 描き直しの予約（何度も続けて頼まれても、まとめて1回だけ描く）
   let frame = 0;
 
@@ -93,7 +99,10 @@
     const viewRange = range && toViewPart(range.part) >= 0 ? { ...range, part: toViewPart(range.part) } : null;
     const viewPlaying = playingNotes.filter((n) => toViewPart(n.part) >= 0).map((n) => ({ ...n, part: toViewPart(n.part) }));
     // renderScore は段の位置なども返すが、ここで使うのは当たり判定の四角だけ（ステップ9）
-    const boxes = renderScore(VF, container, viewScore, width, viewSelection, viewRange, viewPlaying, beatLines).hitBoxes; // beatLines：拍の線（ステップ12-7）
+    const rendered = renderScore(VF, container, viewScore, width, viewSelection, viewRange, viewPlaying, beatLines); // beatLines：拍の線（ステップ12-7）
+    const boxes = rendered.hitBoxes;
+    lineTops = rendered.lineTops; // 段ごとの上端・下端も覚えておく（再生中の「次の段」を調べるため）
+    lineBottoms = rendered.lineBottoms;
     // 当たり判定のパートの番号は、本当の番号に戻しておく（クリック・自動スクロールで使うため）（ステップ12-6a）
     hitBoxes = boxes.map((box) => ({ ...box, part: shownParts[box.part] }));
     followPlaying();
@@ -157,16 +166,25 @@
 
   // ----------------------------------------------------------
   // 関数：followPlaying
-  // 鳴っている音符がある段が画面から出そうなら、その段が上のほうに来るようにスクロールする
+  // 鳴っている音符がある段と、その次の段が見えるように、必要なら、その段が上のほうに来るようにスクロールする
+  // （隠しているパートの音が先頭でも動くように、段は音符ではなく小節で探す：「パート」タブでパートを隠したときのスクロールの手直し）
   // ・段が変わったときだけ調べる（同じ段の間は、マウスでスクロールしても引き戻さない）
-  // ・段が全部見えているときは動かさない
+  // ・今の段も次の段も全部見えているときは動かさない
+  // ・次の段が画面の下にはみ出すなら、今の段に入ったところで、今の段が上に来るようにスクロールする（次の段まで見える）
+  // ・今の段と次の段が画面に入りきらないときは、今の段が見えていなければ上に寄せる（今までどおり）
+  // ・最後の段のときは、次の段がないので、今の段だけを調べる
+  // （どれだけ動かすかの計算は followScroll.js の playingScrollAmount。再生している段の次の段も見えるようにした手直し）
   // ----------------------------------------------------------
   function followPlaying() {
     if (playingNotes.length === 0) return;
 
-    // 鳴っている音符の中で、一番上のパートの音符の当たり判定の四角を探す（段の位置がわかる）
+    // 鳴っている音符の小節にある、当たり判定の四角を探す（段の位置がわかる）
+    // （隠しているパートの音は、当たり判定がないので、音符そのものでは探せない。
+    //   「パート」タブで隠したパートも鳴っていれば playingNotes に入り、先頭はたいてい一番上のパートなので、
+    //   音符で探すと見つからず、自動スクロールが働かなかった。
+    //   段は全パート共通で、表示しているパートには休符も含めて小節ごとに必ず四角があるので、小節の番号だけで探す）
     const first = playingNotes[0];
-    const box = hitBoxes.find((b) => b.part === first.part && b.measure === first.measure && b.note === first.note && (b.voice === 2 ? 2 : 1) === (first.voice === 2 ? 2 : 1));
+    const box = hitBoxes.find((b) => b.measure === first.measure);
     if (!box) return;
 
     // 前と同じ段なら何もしない
@@ -182,11 +200,15 @@
     const lineTop = containerTop + box.lineTop;
     const lineBottom = containerTop + box.lineBottom;
 
-    // 段が全部見えていればそのまま
-    if (lineTop >= scrollerRect.top && lineBottom <= scrollerRect.bottom) return;
+    // 次の段の下端（画面の上での位置）。最後の段なら null
+    // 今の段が何番目の段かは、段の上端の高さが同じものを探して決める（当たり判定の lineTop は、この一覧の値そのもの）
+    const lineIndex = lineTops.indexOf(box.lineTop);
+    const nextBottom = lineIndex >= 0 && lineIndex + 1 < lineBottoms.length ? containerTop + lineBottoms[lineIndex + 1] : null;
 
-    // 段の上端が、見えている所の上のほうに来るようにスクロールする
-    scroller.scrollBy({ top: lineTop - scrollerRect.top - SCROLL_MARGIN, behavior: "smooth" });
+    // どれだけスクロールするか決める（動かさないときは null）
+    const amount = playingScrollAmount(lineTop, lineBottom, nextBottom, scrollerRect.top, scrollerRect.bottom, SCROLL_MARGIN);
+    if (amount === null) return;
+    scroller.scrollBy({ top: amount, behavior: "smooth" });
   }
 
   // ----------------------------------------------------------
