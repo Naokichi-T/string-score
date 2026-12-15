@@ -100,6 +100,8 @@
   //   onmixer      … 音量の設定が変わったときに呼ぶ関数（「再生」タブで使う）（ステップ12-3）
   //   metronome    … メトロノームの設定（「再生」タブで使う）（ステップ12-4a）
   //   onmetronome  … メトロノームの設定が変わったときに呼ぶ関数（「再生」タブで使う）（ステップ12-4a）
+  //   chordStyle   … 重音の鳴らし方 "together"（全部同時）か "stringy"（弦楽器風）（「再生」タブで使う）（重音の鳴らし方を選べるようにした手直し）
+  //   onchordstyle … 重音の鳴らし方が変わったときに呼ぶ関数（「再生」タブで使う）
   //   hiddenParts  … 隠すパートの名札（id）の配列（「パート」タブで使う）（ステップ12-6a）
   //   ontoggleview … 表示のチェックが押されたときに呼ぶ関数（「パート」タブで使う）（ステップ12-6a）
   //   beatLines    … 拍の線が入っているか（「パート」タブで使う）（ステップ12-7）
@@ -173,6 +175,8 @@
     onmixer = () => {},
     metronome = { on: false, volume: 70, countIn: false, countInBars: 1 },
     onmetronome = () => {},
+    chordStyle = "together",
+    onchordstyle = () => {},
     canTuplet = false,
     ontuplet = () => {},
     inTuplet = false,
@@ -533,7 +537,7 @@
     {:else if activeTab === "part"}
       <PartTools parts={score.parts} {selectedPart} {onaddpart} {onmovepart} {ondeletepart} {hiddenParts} {ontoggleview} {beatLines} {ontogglebeats} />
     {:else if activeTab === "playback"}
-      <PlaybackTools parts={score.parts} {mixer} {onmixer} {metronome} {onmetronome} {repeatOn} {repeatText} {onrepeat} />
+      <PlaybackTools parts={score.parts} {mixer} {onmixer} {metronome} {onmetronome} {chordStyle} {onchordstyle} {repeatOn} {repeatText} {onrepeat} />
     {:else if activeTab === "settings"}
       <!-- （ステップ20：アウフタクト・最後の小節の長さも渡していた。小節の長さの自動判断：「小節」タブにまとめたので、渡さなくなった） -->
       <!-- （X枚に収める b：PDF を何枚に収めるか（pdfPages・onpdfpages）も渡す） -->

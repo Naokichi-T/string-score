@@ -17,6 +17,8 @@
   //   metronome   … メトロノームの設定 { on: 鳴らすか, volume: 音量 0〜100, countIn: カウントインを入れるか, countInBars: カウントインの小節数 1〜8 }（ステップ12-4a・12-4b）
   //   onmetronome … メトロノームの設定が変わったときに呼ぶ関数（変えた項目と、変え終わったかを渡す）（ステップ12-4a）
   //                 例：onmetronome({ on: true })、onmetronome({ volume: 50 }, false)
+  //   chordStyle   … 重音（3音・4音）の鳴らし方 "together"（全部同時）か "stringy"（弦楽器風）（重音の鳴らし方を選べるようにした手直し）
+  //   onchordstyle … 重音の鳴らし方が変わったときに呼ぶ関数（"together" か "stringy" を渡す）
   //   repeatOn   … 区間リピートが入っているか（ステップ12-5b）
   //   repeatText … くり返す範囲の文字（例："3〜5小節目"・"3小節目 3つ目〜5小節目 2つ目"）（ステップ12-5b）
   //   onrepeat   … ［区間リピート］が押されたときに呼ぶ関数（ステップ12-5b）
@@ -26,6 +28,8 @@
     onmixer = () => {},
     metronome = { on: false, volume: 70, countIn: false, countInBars: 1 },
     onmetronome = () => {},
+    chordStyle = "together",
+    onchordstyle = () => {},
     repeatOn = false,
     repeatText = "",
     onrepeat = () => {},
@@ -138,6 +142,19 @@
       title="メトロノームの音量"
     />
     <span class="volume">{metronome.volume}</span>
+  </div>
+
+  <!-- 重音の鳴らし方（押すたびに入・切）（重音の鳴らし方を選べるようにした手直し） -->
+  <!-- 切（初期値）：3音・4音の重音も、全部の音を頭から同時に鳴らす。入：下の音を短く、上の音を少し遅らせて鳴らす -->
+  <div class="part-row">
+    <button
+      class="switch"
+      class:on={chordStyle === "stringy"}
+      onclick={() => onchordstyle(chordStyle === "stringy" ? "together" : "stringy")}
+      title="入：3音・4音の重音を、弦楽器の弾き方に近づけて鳴らす（下の音を短く、上の音を少し遅らせる）。切：全部の音を同時に鳴らす（次に再生するときから）"
+    >
+      重音を弦楽器風に
+    </button>
   </div>
 
   <!-- 区間リピート（押すたびに入・切。入のときは、くり返す範囲を横に出す）（ステップ12-5b） -->

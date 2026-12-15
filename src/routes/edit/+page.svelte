@@ -140,7 +140,7 @@
   import { stemState, canChangeStem, setStem } from "#lib/score/editVoices.js"; // 符尾の向きを決める（ステップ22）
   // renderEvents：鳴らさずに、曲を最後まで音のデータにする（MP3 書き出しの手順3）
   import { playPitch, loadInstruments, isLoaded, playEvents, scheduleMore, stopPlayback, setSoundType, getPlaybackTime, renderEvents } from "#lib/audio/sound.js";
-  import { buildEvents, secondsPerTick, addCountIn, clampCountInBars, soundingPitches, noteSpanInMeasure } from "#lib/score/playback.js";
+  import { buildEvents, secondsPerTick, addCountIn, clampCountInBars, soundingPitches, noteSpanInMeasure, setChordStyle } from "#lib/score/playback.js";
   import { isPizzAt } from "#lib/score/editVoices.js"; // 声部2にも使える形（ステップ29）
   import {
     loadScore,
@@ -415,6 +415,23 @@
   // アプリ全体で1つ（音の種類と同じく、設定として保存する）。ページを開いたときに読み込む
   // （カウントインの小節数を変えられるようにした手直し：countInBars を足した。保存データにないときは 1 小節）
   let metronome = $state({ on: false, volume: 70, countIn: false, countInBars: 1 });
+
+  // 重音（3音・4音）の鳴らし方："together"（全部同時。初期値）か "stringy"（弦楽器風：下の音を短く、上の音を少し遅らせる）
+  // アプリ全体で1つ（メトロノームと同じく、設定として保存する）（重音の鳴らし方を選べるようにした手直し）
+  let chordStyle = $state("together");
+
+  // ----------------------------------------------------------
+  // 関数：handleChordStyle
+  // 「再生」タブで［重音を弦楽器風に］が押されたとき
+  //   style … "together" か "stringy"
+  // 鳴らす仕組み（playback.js）に知らせて、設定を保存し、再生中なら今の小節の頭から鳴らし直す（新しい鳴らし方で聞けるように）
+  // ----------------------------------------------------------
+  function handleChordStyle(style) {
+    chordStyle = style === "stringy" ? "stringy" : "together";
+    setChordStyle(chordStyle); // 音の一覧を作る仕組み（playback.js）に知らせる
+    saveSetting("chordStyle", chordStyle); // 次に開いたときのために覚えておく（アプリ全体で1つ）
+    replayIfPlaying();
+  }
 
   // ----------------------------------------------------------
   // 関数：handleMetronome
@@ -779,6 +796,12 @@
       metronome = { ...metronome, ...savedMetronome };
       // 小節数は、保存データが古い・おかしいときも 1〜8 の整数にそろえる
       metronome.countInBars = clampCountInBars(metronome.countInBars);
+    }
+
+    // 前に決めた重音の鳴らし方を読み込む（保存していなければ "together"（全部同時）のまま）（重音の鳴らし方を選べるようにした手直し）
+    if (loadSettings().chordStyle === "stringy") {
+      chordStyle = "stringy";
+      setChordStyle("stringy"); // 音の一覧を作る仕組み（playback.js）にも知らせる
     }
 
     // 前に決めた拍の線の入・切を読み込む（保存していなければ切のまま）（ステップ12-7）
@@ -2953,6 +2976,8 @@
       onmixer={handleMixer}
       {metronome}
       onmetronome={handleMetronome}
+      {chordStyle}
+      onchordstyle={handleChordStyle}
       {repeatOn}
       {repeatText}
       onrepeat={handleRepeat}

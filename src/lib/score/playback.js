@@ -592,6 +592,33 @@ const ARPEGGIO_SECONDS = 0.06;
 const BROKEN_CHORD_TICKS = TICKS_PER_16TH;
 
 // ----------------------------------------------------------
+// 重音（3音・4音）の鳴らし方の設定（重音の鳴らし方を選べるようにした手直し）
+//   "together" … 全部の音を、頭から同時に鳴らす（初期値。楽譜に書いてあるとおりに鳴る）
+//   "stringy"  … 弦楽器の弾き方に近づける（下の2音を短く → 上の2音をのばす。上の音は少し遅れて入る）
+// アプリ全体で1つ（edit/+page.svelte が、保存してある設定を読んだり、「再生」タブで変わったりしたときに setChordStyle で知らせる）
+// （buildEvents の呼び出し箇所を増やさないよう、sound.js の setSoundType と同じように、このファイルの中で覚えておく）
+// ----------------------------------------------------------
+let chordStyle = "together";
+
+// ----------------------------------------------------------
+// 関数：setChordStyle
+// 重音の鳴らし方を変える
+//   style … "together"（同時）か "stringy"（弦楽器風）。それ以外の値は "together" にする
+// 次に buildEvents で音の一覧を作るときから効く（今鳴っている音は変わらない）
+// ----------------------------------------------------------
+export function setChordStyle(style) {
+  chordStyle = style === "stringy" ? "stringy" : "together";
+}
+
+// ----------------------------------------------------------
+// 関数：getChordStyle
+// 今の重音の鳴らし方（"together" か "stringy"）を返す
+// ----------------------------------------------------------
+export function getChordStyle() {
+  return chordStyle;
+}
+
+// ----------------------------------------------------------
 // 関数：brokenRole
 // 3音・4音の重音を弦楽器の弾き方で鳴らすとき、その高さの音をどう鳴らすかを決める（ステップ14-4a）
 //   index … 何番目の高さか（低い順。0 から）
@@ -1060,7 +1087,8 @@ export function buildEvents(score, startMeasure, mixer = {}, endMeasure = null, 
 // ・強弱・スラー・pizz.・松葉は1小節目から数えておく（途中から鳴らしても、それまでの状態を引き継ぐため）
 // ・重音は、高さごとに鳴らす音を作って、同時に鳴らす（タイも高さごとにつなぐ）（ステップ14-1）
 // ・アルペジオの重音は、下の音から ARPEGGIO_SECONDS 秒ずつずらして鳴らし始める（ステップ14-4a）
-// ・アルペジオのない3音・4音の重音は、弦楽器の弾き方に近づける（下の2音を短く → 上の2音をのばす）（ステップ14-4a）
+// ・アルペジオのない3音・4音の重音は、設定が "stringy" のときだけ、弦楽器の弾き方に近づける（下の2音を短く → 上の2音をのばす）（ステップ14-4a）
+//   （初期値の "together" では、全部の音を頭から同時に鳴らす。setChordStyle を参照）
 // （区間リピートを音符から音符までにする：startOffset・endOffset を足した）
 //   startOffset  … 始める小節の頭から、何ティック目から鳴らすか（省略したら 0 ＝ 小節の頭から）
 //   endOffset    … 終わりの小節の頭から、何ティック目まで鳴らすか（省略したら null ＝ 小節の終わりまで）
@@ -1223,9 +1251,10 @@ function buildEventsCore(score, startMeasure, mixer = {}, endMeasure = null, sta
         // nowEvents … この音符の高さごとの鳴らす音（次の音がタイでつながってきたときに、まとめる先になる）
         const nowEvents = new Map();
         const pitches = soundingPitches(note, part.instrument); // ハーモニクスなら、聞こえる音（ステップ14-5a）
-        // 弦楽器の弾き方で鳴らすか：アルペジオがなく、3音以上の重音で、はじく音・トレモロでないとき（ステップ14-4a）
+        // 弦楽器の弾き方で鳴らすか：設定が "stringy" で、アルペジオがなく、3音以上の重音で、はじく音・トレモロでないとき（ステップ14-4a）
         // （ステップ24-2：前打音のある重音は、前打音で主音の頭を借りるので、この弾き方にはしない）
-        const broken = !note.arpeggio && !note.grace && pitches.length >= 3 && !plucked && !note.tremolo;
+        // （重音の鳴らし方を選べるようにした手直し：初期値の "together" では、弦楽器の弾き方にせず、全部の音を同時に鳴らす）
+        const broken = chordStyle === "stringy" && !note.arpeggio && !note.grace && pitches.length >= 3 && !plucked && !note.tremolo;
         // 前打音を鳴らす長さ（ティック）と、前打音の音をもう作ったか（重音の主音でも、前打音の音は1回だけ作る）（ステップ24-2）
         const graceTicks = note.grace ? graceLength(note, length) : 0;
         let graceDone = false;
@@ -1283,7 +1312,9 @@ function buildEventsCore(score, startMeasure, mixer = {}, endMeasure = null, sta
               // 少し遅れて鳴らし始める（終わりは同じ）
               event.startTick = event.startTick + brokenTicks;
               event.ticks = event.ticks - brokenTicks;
-              event.soundTicks = Math.max(soundLength - brokenTicks, 1);
+              // 遅れて始めたあとの長さ（楽譜の長さ - 遅れた分）に、同じ割合（gate）をかけた長さも候補にする
+              // （直す前は「soundLength - brokenTicks」だけだったので、スタッカートの短い音符では、上の音がほぼ0の長さになって聞こえなかった）
+              event.soundTicks = Math.max(soundLength - brokenTicks, (length - brokenTicks) * gate, 1);
             }
             // 前打音：主音の頭の一部を借りて、先に前打音を鳴らす（ステップ11-8a）
             //   短前打音 … 32分音符の長さ（主音が短いときは、主音の半分まで）
