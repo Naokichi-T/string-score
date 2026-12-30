@@ -61,7 +61,7 @@
 //   （ステップ15-5：32分音符・付点16分音符は読めるようにした）
 //   重音 … 4音までは重音として読む（5音以上なら上の4音を残す）（ステップ14-3。前は一番上の音だけ残していた）
 //          ほかの音に付いていた記号は、重音全体の記号にまとめる
-//   2つ目の声部 … 使わない
+//   2つ目の声部 … 声部2として読む（ステップ29）。3つ目以降は使わない
 //   装飾音 … 前打音として、次の主音に付ける（ステップ11-8b。主音に近い1つだけ）
 //            重音の前打音・前打音の指番号も読む（ステップ24-3）
 //   アウフタクト（1小節目が拍子より短い）… アプリのアウフタクト（pickup）として読む（ステップ15-3。前は1小節目の前を休符で埋めていた）
@@ -83,6 +83,11 @@
 //       表に当たらない（Allegro など）なら、テンポ変更にして「♩＝ を出さない」印（tempoHidden）を付ける（1小節目も）
 //   ・このアプリで書き出した 急に遅く・急に速く・曲の頭へ も、id から読み直す
 // （前打音で終わるスラーの手直し：前打音に付いたスラーの「ここまで」を、前打音の直前の音で終わらせる（endSlurAtGrace））
+// （声部の位置の手直し：音の始まる位置を <forward>・<backup> も数えて決め、空いた所は休符で埋めるようにした）
+//   ・前は <backup> を読まず、声部の番号がない <forward> も無視していたので、声部2の音が前に詰まっていた
+//   ・声部1の拍が足りない小節は、パート名と小節番号を知らせる（今までは黙って休符で埋めていた）
+//   ・装飾音を、声部1と声部2の読み込みで2回数えないようにした
+//   ・1小節目の「Con moto」などの速度の言葉は、数字がなくても速度記号の文字にする
 // ==========================================================
 
 import { unzipSync } from "fflate";
@@ -166,6 +171,42 @@ const XML_TO_STRING_MARK = reverseTable(STRING_MARKS); // ステップ11-1b
 const XML_TO_BREATH = reverseTable(BREATHS); // ステップ11-1c
 const XML_TO_ORNAMENT = reverseTable(ORNAMENTS); // ステップ11-3a
 const XML_TO_DYNAMIC = reverseTable(DYNAMICS);
+
+// ----------------------------------------------------------
+// 曲の頭に書かれる速度の言葉（この言葉が入っていれば、速度記号の文字とみなす）（声部の位置の手直し）
+// 数字（♩ = ○○）がないファイルでも、1小節目の「Con moto」などを残すために使う
+// ----------------------------------------------------------
+const TEMPO_HEADING =
+  /\b(grave|largo|larghetto|lento|adagio|adagietto|andante|andantino|moderato|allegretto|allegro|vivace|vivo|presto|prestissimo|maestoso|sostenuto|animato|comodo|con moto|con brio|tempo di|tempo giusto)\b/i;
+
+// ----------------------------------------------------------
+// 関数：isTempoHeading
+// 文字の指示が、曲の頭の速度の言葉かを調べる（声部の位置の手直し）
+// （rit.・a tempo などの「テンポの変化の言葉」は、別の仕組みで読むので、ここには含めない）
+//   text … 文字の指示
+// 戻り値：true か false
+// ----------------------------------------------------------
+function isTempoHeading(text) {
+  const trimmed = text.trim();
+  return TEMPO_HEADING.test(trimmed) && !tempoWordKind(trimmed);
+}
+
+// ----------------------------------------------------------
+// 関数：readTempoHeading
+// 1小節目の <direction> から、速度の言葉を探す（声部の位置の手直し）
+//   firstMeasure … 1小節目の <measure>
+// 戻り値：見つかった文字（なければ空の文字）
+// ----------------------------------------------------------
+function readTempoHeading(firstMeasure) {
+  for (const direction of childElements(firstMeasure, "direction")) {
+    for (const type of childElements(direction, "direction-type")) {
+      for (const words of childElements(type, "words")) {
+        if (isTempoHeading(words.textContent)) return words.textContent.trim();
+      }
+    }
+  }
+  return "";
+}
 
 // ----------------------------------------------------------
 // このアプリにない記号の、知らせるときの日本語の名前（ステップ8-4a）
@@ -1436,6 +1477,7 @@ function readDirection(direction, state, counter) {
       // このアプリで書き出した rit.・自由な文字（id の印がある）も、readTempoMarks で読む（自由な文字のテンポの指示）
       if (gradualTypeFromId(direction)) return;
       if (jumpWordKind(words.textContent)) return; // D.C.・Fine などは、楽譜全体の印として readJumpMarks で読む（ステップ11-7c）
+      if (state.isFirstMeasure && isTempoHeading(words.textContent)) return; // 曲の頭の速度の言葉は readTempoHeading で読む
       const name = WORDS_TO_TECHNIQUE[text];
       if (name) state.pending.techniques = addTechnique(state.pending.techniques, name);
       else report(counter, "文字の指示（dolce・cresc. など）");
@@ -1710,7 +1752,6 @@ function readPart(partElement, counter, skipped, voiceIndex = 0) {
 
   let divisions = 1; // ファイルで書いていなければ 1（MusicXML の決まり）
   let firstClef = null;
-  let mainVoice = null; // このパートで使う声部（最初の音の声部）
   // このパートに出てくる声部の名前を、出てきた順に集める（ステップ29：2つ目の声部を読むため）
   const voiceIds = [];
   childElements(partElement, "measure").forEach((measureElement) => {
@@ -1721,10 +1762,12 @@ function readPart(partElement, counter, skipped, voiceIndex = 0) {
   });
   // voiceIndex が 1 のときは「2つ目の声部」を読む（声部2。1つ目の声部のパートを読んだあと、もう一度読む）
   //   2つ目の声部がなければ、読まずに null を返す
-  if (voiceIndex === 1) {
-    if (voiceIds.length < 2) return null;
-    mainVoice = voiceIds[1];
-  }
+  if (voiceIndex === 1 && voiceIds.length < 2) return null;
+  const mainVoice = voiceIds[voiceIndex] ?? null; // 今回読む声部
+
+  // いまの拍子（空いた所を休符で埋めるときに、1拍の長さを知るために使う）（声部の位置の手直し）
+  let currentTime = { beats: 4, beatType: 4 };
+  const SHORTEST = TICKS_PER_16TH / 2; // いちばん短い長さ（32分音符）のティック
   // 重音にした音の一覧（小節を読み終わってから、高さを並べ直すため）（ステップ14-3）
   //   { note: 重音の音符のデータ, groups: [{ pitch: 高さ, fingers: その高さの <note> に付いていた指番号 }, ...] }
   const chords = [];
@@ -1735,6 +1778,30 @@ function readPart(partElement, counter, skipped, voiceIndex = 0) {
     const measure = { notes: [], ticks: 0, readable: true };
     // 番号に数えない小節の印（<measure implicit="yes">）があるか（途中の短い小節）
     measure.implicit = measureElement.getAttribute("implicit") === "yes";
+
+    // 小節の中の「今の位置」（小節の頭からのティック）（声部の位置の手直し）
+    //   音符・休符・<forward> で進み、<backup> で戻る（どの声部のものも数える）
+    //   measure.ticks は「今回読む声部が、どこまで埋まったか」
+    let cursor = 0;
+    let lastVoice = null; // 直前の音符の声部（声部の番号がない <forward> が、どの声部のものかを決める）
+
+    // <duration> をティックにする関数
+    const ticksOf = (element) => ((Number(childText(element, "duration")) * 4) / divisions) * TICKS_PER_16TH || 0;
+
+    // 今回読む声部の「埋まった所」から position まで、空いていれば休符で埋める関数
+    //   ・32分音符より小さいずれは、ファイルの長さの丸め（連符など）なので、埋めない
+    //   ・32分音符で割り切れない空き・同じ声部の音の重なりは扱えないので、小節を読めなかったことにする
+    //     （割り切れない長さを restsForSpan に渡すと、処理が終わらなくなる）
+    const fillTo = (position) => {
+      const gap = position - measure.ticks;
+      if (Math.abs(gap) < SHORTEST) return;
+      if (gap < 0 || measure.ticks % SHORTEST !== 0 || position % SHORTEST !== 0) {
+        measure.readable = false;
+      } else {
+        measure.notes.push(...restsForSpan(measure.ticks, gap, currentTime));
+      }
+      measure.ticks = position;
+    };
 
     for (const element of Array.from(measureElement.childNodes)) {
       if (element.nodeType !== 1) continue;
@@ -1751,8 +1818,10 @@ function readPart(partElement, counter, skipped, voiceIndex = 0) {
         const timeElement = childElement(element, "time");
         if (timeElement) {
           const time = timeFromXml(timeElement);
-          if (time) measure.time = time;
-          else measure.readable = false; // このアプリで使えない拍子
+          if (time) {
+            measure.time = time;
+            currentTime = time;
+          } else measure.readable = false; // このアプリで使えない拍子
         }
 
         const clefElement = childElement(element, "clef");
@@ -1770,21 +1839,23 @@ function readPart(partElement, counter, skipped, voiceIndex = 0) {
       if (element.nodeName === "direction") {
         // 声部2を読むときは、声部2の印の付いた <direction> だけ読む（声部がない印は、声部1のものとして読んである）（ステップ29）
         if (voiceIndex === 1 && childText(element, "voice") !== mainVoice) continue;
+        state.isFirstMeasure = index === 0; // 1小節目の速度の言葉は、数えないため
         readDirection(element, state, counter);
         continue;
       }
 
-      // 声部を進める印（見えない休符）：使っている声部のものだけ、休符にする（ステップ8-4b）
+      // 位置を戻す印：小節の頭より前には戻らない（声部の位置の手直し）
+      if (element.nodeName === "backup") {
+        cursor = Math.max(0, cursor - ticksOf(element));
+        continue;
+      }
+
+      // 位置を進める印（見えない休符）（ステップ8-4b）
+      //   声部の番号がなければ、直前の音符の声部のものとする
+      //   今回読む声部のものなら、ここで休符にする。ほかは、次の音符を読むときに空きとして埋まる
       if (element.nodeName === "forward") {
-        const voice = childText(element, "voice");
-        if (voice !== null && voice === mainVoice) {
-          const sixteenths = (Number(childText(element, "duration")) * 4) / divisions; // 16分音符いくつ分か
-          const ticks = sixteenths * TICKS_PER_16TH; // このアプリのティック（ステップ10-1）
-          const shape = TICKS_TO_DURATION[sixteenths];
-          if (shape) measure.notes.push({ rest: true, duration: shape.duration, dots: shape.dots });
-          else measure.readable = false;
-          measure.ticks = measure.ticks + ticks;
-        }
+        cursor = cursor + ticksOf(element);
+        if ((childText(element, "voice") ?? lastVoice) === mainVoice && cursor > measure.ticks) fillTo(cursor);
         continue;
       }
 
@@ -1802,9 +1873,14 @@ function readPart(partElement, counter, skipped, voiceIndex = 0) {
         if (graceElement) {
           const graceVoice = childText(element, "voice") ?? "1";
           const pitchElement = childElement(element, "pitch");
-          const usable = (mainVoice === null || graceVoice === mainVoice) && pitchElement;
-          if (!usable) {
-            report(skipped, "装飾音");
+          // ほかの声部の装飾音は、その声部を読むときに扱う（2回数えないため）
+          // 3つ目以降の声部の装飾音は、声部1を読むときだけ数える（声部の位置の手直し）
+          if (graceVoice !== mainVoice) {
+            if (voiceIndex === 0 && voiceIds.indexOf(graceVoice) >= 2) report(skipped, "装飾音");
+            continue;
+          }
+          if (!pitchElement) {
+            report(skipped, "装飾音"); // 高さのない装飾音
             continue;
           }
           const gracePitch = {
@@ -1842,7 +1918,12 @@ function readPart(partElement, counter, skipped, voiceIndex = 0) {
 
         // 2つ目の声部は使わない（ステップ8-4b：音符の数を知らせる。休符は数えない）
         const voice = childText(element, "voice") ?? "1";
-        if (mainVoice === null) mainVoice = voice;
+        const isChordMember = !!childElement(element, "chord"); // 重音の2つ目以降は、位置を進めない
+        const start = cursor; // この音の始まる位置
+        if (!isChordMember) {
+          lastVoice = voice;
+          cursor = start + ticksOf(element); // いったん <duration> で進める（今回読む声部は、あとで音の形の長さに直す）
+        }
         if (voice !== mainVoice) {
           // 2つ目の声部は、声部2として別に読む（ステップ29）。3つ目以降の声部だけ、使わなかった音として数える（声部1を読むときだけ数える）
           if (voiceIndex === 0 && voiceIds.indexOf(voice) >= 2 && !childElement(element, "rest")) report(skipped, "3つ目以降の声部の音");
@@ -1885,6 +1966,8 @@ function readPart(partElement, counter, skipped, voiceIndex = 0) {
 
         // 小節まるごとの休符で、このアプリで1つの休符にできない長さ（5拍子など）のときは、読まずに飛ばす（ステップ13-3）
         // （fitMeasure で、足りないぶんを1拍ずつの休符でうめるので、小節の休符になる）
+        fillTo(start); // この音の始まる位置まで空いていれば、休符で埋める（声部の位置の手直し）
+
         const restElement = childElement(element, "rest");
         if (restElement && restElement.getAttribute("measure") === "yes" && !childElement(element, "time-modification")) {
           const sixteenths = (Number(childText(element, "duration")) * 4) / divisions;
@@ -1892,6 +1975,7 @@ function readPart(partElement, counter, skipped, voiceIndex = 0) {
         }
 
         const { note, ticks } = readNote(element, divisions);
+        cursor = start + ticks; // 連符は <duration> が丸めてあるので、音の形から決めた長さに直す
 
         // 前打音を、この音に付ける（休符や読めない音には付けられないので、数を知らせる）（ステップ11-8b）
         if (state.pendingGrace) {
@@ -1925,7 +2009,6 @@ function readPart(partElement, counter, skipped, voiceIndex = 0) {
         }
         measure.ticks = measure.ticks + ticks;
       }
-      // <backup>（声部をさかのぼる印）は見ない（2つ目の声部は使わないため）
     }
 
     // 連符の1つ分の長さを決める（ステップ28）
@@ -2388,6 +2471,16 @@ export function musicXMLToScore(text, fallbackTitle = "") {
     warnings.push(`途中の短い小節で、長さが半拍の単位で割り切れないので、切り上げて休符で埋めた小節：${roundedMeasures.length}か所（${shown}）`);
   }
 
+  // 拍が足りないので休符で埋めた小節（声部の位置の手直し）{ part: パートの番号, measure: 小節の番号（0 から） }
+  const shortMeasures = [];
+  // 「半拍の単位で割り切れないので切り上げた」と、もう知らせてある小節（同じことを2回知らせないため）
+  const alreadyRounded = new Set(roundedMeasures);
+  if (isPickup) alreadyRounded.add(0);
+  if (endTicks > 0) {
+    const longest = Math.max(0, ...readParts.map((read) => read.measures[lastIndex]?.ticks ?? 0));
+    if (longest !== endTicks) alreadyRounded.add(lastIndex);
+  }
+
   // ⑥ パートのデータを作る
   const problemMeasures = new Set(); // 休符にした小節の番号（0 から数えたデータの順番。同じ小節は1回だけ）（ステップ8-4c。ステップ15-3：1 からの番号から変えた）
   // 声部2で読めなかった・入りきらなかった小節の番号（0 から）（ステップ29）
@@ -2412,13 +2505,25 @@ export function musicXMLToScore(text, fallbackTitle = "") {
     let lastClef = null;
     const partMeasures = [];
     for (let i = 0; i < measureCount; i++) {
-      const readMeasure = read.measures[i] ?? { notes: [], ticks: 0, readable: true };
+      let readMeasure = read.measures[i] ?? { notes: [], ticks: 0, readable: true };
       // （ステップ20：短い最後の小節は、その長さに合わせる）
       // （途中の短い小節：続きの小節はアウフタクトと同じく前を、前の部分の小節は短い最後の小節と同じく後ろを埋める）
       //   1小節目は、アウフタクトにならなかった（切り上げて1小節になった）ときも、今までどおり前を埋める
       const isBack = (i === 0 && isPickup) || backTicks[i] > 0;
+      // 声部2は、後ろの部分の小節（アウフタクトなど）でも、声部1と位置がそろうようにする（声部の位置の手直し）
+      //   声部1より早く終わっていたら、先に後ろを休符で埋める（そうしないと、前に休符が入って音が後ろにずれる）
+      const hostTicks = readParts[p].measures[i]?.ticks ?? 0;
+      if (isVoice2 && isBack && readMeasure.readable && readMeasure.notes.length > 0 && readMeasure.ticks < hostTicks) {
+        const rests = restsForSpan(readMeasure.ticks, hostTicks - readMeasure.ticks, times[i]);
+        readMeasure = { ...readMeasure, notes: [...readMeasure.notes, ...rests], ticks: hostTicks };
+      }
       const fitted = fitMeasure(readMeasure, times[i], isBack, backTicks[i], frontTicks[i]);
       if (!fitted.ok) (isVoice2 ? voice2Problems : problemMeasures).add(i);
+
+      // 声部1の拍が足りない小節を覚える（音が1つもない小節・全休符の小節は除く）（声部の位置の手直し）
+      const length = backTicks[i] || frontTicks[i] || measureTicks(times[i]); // この小節の長さ
+      const isShort = readMeasure.notes.length > 0 && !isMeasureRestOnly(readMeasure) && readMeasure.ticks < length;
+      if (!isVoice2 && fitted.ok && isShort && !alreadyRounded.has(i)) shortMeasures.push({ part: p, measure: i });
 
       const measure = { notes: fitted.notes };
       // 音部記号：1小節目は必ず書く。途中は変わったときだけ
@@ -2513,6 +2618,20 @@ export function musicXMLToScore(text, fallbackTitle = "") {
   // パート名は、このアプリの決まりで付け直す（Violin I・Violin II…）
   renameParts(parts);
 
+  // 拍が足りなかった小節を、パートごとにまとめて知らせる（声部の位置の手直し）
+  // 例：「Violin II 12小節目、Viola 19・25小節目」
+  if (shortMeasures.length > 0) {
+    const perPart = parts
+      .map((part, p) => {
+        const numbers = shortMeasures.filter((item) => item.part === p).map((item) => measureNumberLabel({ measures: measures }, item.measure));
+        if (numbers.length === 0) return "";
+        const shown = numbers.slice(0, 5).join("・") + (numbers.length > 5 ? " 小節目 …" : " 小節目");
+        return `${part.name} ${shown}`;
+      })
+      .filter((text) => text !== "");
+    warnings.push(`拍が足りないので、後ろを休符で埋めた小節があります（元の楽譜と見比べてください）：${perPart.join("、")}`);
+  }
+
   // 休符にした小節を「12か所（12・36・53・120・122 小節目 …）」の形で知らせる（6つ目からは「…」）（ステップ8-4c）
   if (problemMeasures.size > 0) {
     const numbers = [...problemMeasures].sort((a, b) => a - b);
@@ -2547,16 +2666,21 @@ export function musicXMLToScore(text, fallbackTitle = "") {
   const { tempo, tempoText, hasMetronome } = readTempo(childElements(partElements[0], "measure")[0]);
   const roundedTempo = tempo === null ? 80 : Math.min(300, Math.max(20, Math.round(tempo)));
 
+  // 数字の指示に文字がなければ、1小節目の速度の言葉（Con moto など）を使う（声部の位置の手直し）
+  const heading = tempoText ? "" : readTempoHeading(childElements(partElements[0], "measure")[0]);
+
   const score = {
     title: title,
     composer: composer,
-    tempoText: tempoText,
+    tempoText: tempoText || heading,
     tempo: roundedTempo,
     measures: measures,
     parts: parts,
   };
   // 1小節目のテンポも、♩＝ が書かれていない（文字と隠れた数字だけの）ときは、♩＝ を出さない（テンポの言葉を増やした手直し d）
   if (tempo !== null && !hasMetronome && tempoText) score.tempoHidden = true;
+  // 速度の言葉だけで ♩＝ がないときも、♩＝ は出さない（再生は ♩＝80）（声部の位置の手直し）
+  if (heading && !hasMetronome) score.tempoHidden = true;
 
   // ⑧ 2小節目からのテンポの指示（途中のテンポ変更・rit.・accel.・a tempo）（ステップ11-6c）
   readTempoMarks(childElements(partElements[0], "measure"), score);
