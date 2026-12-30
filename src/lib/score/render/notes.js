@@ -3,7 +3,7 @@
 // 音符・休符1つ分のデータから VexFlow の音符を作る
 // ==========================================================
 
-import { DURATIONS, CLEFS, pitchToVexKey, notePitches, isAlternate } from "../model.js";
+import { DURATIONS, CLEFS, pitchToVexKey, notePitches, isAlternate, isDoubleGrace } from "../model.js";
 import { addSymbols } from "./symbols.js";
 import { attachAlternate } from "./alternate.js";
 import { needsGraceAccidental } from "../accidentals.js"; // 前打音に臨時記号を付けるか（注意の臨時記号：keyAlters のかわりに使う）
@@ -247,6 +247,11 @@ function createMeasureRest(VF, note, clef) {
 // ----------------------------------------------------------
 function addGraceNote(VF, staveNote, note, clef, keySignature) {
   const grace = note.grace;
+  // 2音の前打音は、描き方が違うので別の関数で付ける
+  if (isDoubleGrace(grace)) {
+    addDoubleGrace(VF, staveNote, note, clef, keySignature);
+    return;
+  }
   const isShort = grace.type === "short";
   // 小さな音符の長さ
   let duration = "8";
@@ -302,9 +307,55 @@ function addGraceNote(VF, staveNote, note, clef, keySignature) {
 }
 
 // ----------------------------------------------------------
+// 関数：addDoubleGrace
+// 主音のすぐ左に、2音の前打音（小さな16分音符2つを連桁でつないだもの）を付ける
+// 小さなスラーは描かない（前の音からの大きなスラーを、ふつうのスラーで付けるため）
+// 引数は addGraceNote と同じ
+// ----------------------------------------------------------
+function addDoubleGrace(VF, staveNote, note, clef, keySignature) {
+  const grace = note.grace;
+  const graceNotes = [
+    { pitch: grace.pitch, fingerings: grace.fingerings },
+    { pitch: grace.second, fingerings: grace.secondFingerings },
+  ].map(({ pitch, fingerings }) => {
+    const graceNote = new VF.GraceNote({ keys: [pitchToVexKey(pitch)], duration: "16", clef: CLEFS[clef].vf, stemDirection: VF.Stem.UP });
+    if (needsGraceAccidental(pitch, keySignature)) graceNote.addModifier(new VF.Accidental(ALTER_TO_VF[pitch.alter ?? 0] ?? "n"), 0);
+    // 指番号：小さい数字で上に書く
+    for (const number of fingerings ?? []) {
+      const fingering = new VF.Annotation(String(number));
+      fingering.setFont("Academico", 11);
+      fingering.setVerticalJustification(VF.Annotation.VerticalJustify.TOP);
+      graceNote.addModifier(fingering, 0);
+    }
+    return graceNote;
+  });
+
+  const group = new VF.GraceNoteGroup(graceNotes, false); // false：スラーを描かない
+  group.beamNotes(); // 2つを連桁でつなぐ
+
+  // まとまりの「囲む四角」を、2つの小さな音符を合わせた四角にする（理由は addGraceNote と同じ）
+  group.getBoundingBox = () => {
+    if (graceNotes[0].isRendered()) return graceNotes[0].getBoundingBox().mergeWith(graceNotes[1].getBoundingBox());
+    return new VF.BoundingBox(staveNote.getAbsoluteX(), staveNote.getYs()[0], 0, 0);
+  };
+
+  staveNote.addModifier(group, 0);
+  staveNote.graceNote = graceNotes[0];
+  staveNote.graceNotes = graceNotes; // 選んだ色・当たり判定は、2つを別々に扱う
+}
+
+// ----------------------------------------------------------
 // 関数：graceOf
 // 主音（VexFlow の音符）に付けた、前打音の小さな音符を返す（前打音がなければ null）（ステップ24-1）
 // ----------------------------------------------------------
 export function graceOf(staveNote) {
   return staveNote.graceNote ?? null;
+}
+
+// ----------------------------------------------------------
+// 関数：graceListOf
+// 主音に付けた前打音の小さな音符を、全部返す（2音の前打音なら2つ。なければ空の配列）
+// ----------------------------------------------------------
+export function graceListOf(staveNote) {
+  return staveNote.graceNotes ?? (staveNote.graceNote ? [staveNote.graceNote] : []);
 }

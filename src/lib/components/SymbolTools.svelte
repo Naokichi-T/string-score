@@ -65,7 +65,9 @@
   let graceDisabled = $derived(!note);
 
   // 指番号のボタンを青くするための、今付いている指番号（前打音を選んでいるときは前打音のもの）（ステップ24-2）
-  let fingerings = $derived((graceSelected ? note?.grace?.fingerings : note?.fingerings) ?? []);
+  // （2音の前打音は、選んでいる音（head：0 = 1つ目）の指番号）
+  let graceFingerings = $derived(note?.grace?.type === "double" && head !== 0 ? note.grace.secondFingerings : note?.grace?.fingerings);
+  let fingerings = $derived((graceSelected ? graceFingerings : note?.fingerings) ?? []);
 
   // 選んでいる音符が重音か（重音には、装飾・前打音を付けられない。もう付いているものは、外すために押せる）（ステップ14-1）
   let isChord = $derived(!!note?.chord);
@@ -262,7 +264,17 @@
     <div class="group">
       {#each Object.entries(GRACES) as [name, symbol] (name)}
         <button class="tool" class:on={note?.grace?.type === name} disabled={graceDisabled} onclick={() => onsymbol("grace", name)} title={symbol.label} aria-label={symbol.label}>
-          <span class="icon grace">{symbol.glyph}</span>
+          {#if symbol.glyph}
+            <span class="icon grace">{symbol.glyph}</span>
+          {:else}
+            <!-- 2音の前打音：連桁でつないだ小さな16分音符2つを SVG で描く -->
+            <svg class="double-grace-icon" width="24" height="26" viewBox="0 0 24 26">
+              <ellipse cx="5" cy="21" rx="3.4" ry="2.5" transform="rotate(-20 5 21)" fill="currentColor" />
+              <ellipse cx="17" cy="21" rx="3.4" ry="2.5" transform="rotate(-20 17 21)" fill="currentColor" />
+              <path d="M8 20.5 V5 M20 20.5 V5" stroke="currentColor" stroke-width="1.2" fill="none" />
+              <path d="M7.4 5.5 H20.6 M7.4 9.5 H20.6" stroke="currentColor" stroke-width="2" fill="none" />
+            </svg>
+          {/if}
         </button>
       {/each}
     </div>

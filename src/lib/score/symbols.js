@@ -159,9 +159,11 @@ export const ARPEGGIO = { label: "アルペジオ（重音を、下の音から�
 //   glyph … ボタンに出す楽譜用フォント（Bravura）の文字
 //   slash … 小さな音符に斜線を付けるか（MusicXML の <grace slash="yes"> にも使う）
 // ----------------------------------------------------------
+// （double：2音の前打音。glyph がないので、ボタンの絵は SymbolTools.svelte で SVG で描く）
 export const GRACES = {
   short: { label: "短前打音（斜線のある小さな音符。主音の頭でごく短く鳴らす）", glyph: "\uE560", slash: true },
   long: { label: "長前打音（斜線のない小さな音符。主音の長さの半分を使って鳴らす）", glyph: "\uE562", slash: false },
+  double: { label: "2音の前打音（小さな16分音符2つ。トリルの締めなど。拍の前に鳴らす）", glyph: null, slash: false },
 };
 
 // ----------------------------------------------------------

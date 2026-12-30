@@ -40,7 +40,8 @@ import {
   isContinuation, // 続きの小節（後ろの部分だけの小節）か（途中の短い小節）
   hasVoice2, // 声部2があるか（ステップ29）
   notesOfVoice, // 指定した声部の音の並び（ステップ29）
-  isShortMeasure, // 前の部分だけの小節か（途中の短い小節）
+  isShortMeasure, // 前の部分だけの小節か（途中の短い小節）,
+  isDoubleGrace, // 2音の前打音か
 } from "./model.js";
 import { ARTICULATIONS, STRING_MARKS, TECHNIQUES, ALTERNATE_TREMOLO } from "./symbols.js";
 import { positionsInRange, selectedHead } from "./selection.js";
@@ -823,9 +824,17 @@ export function toggleNoteSymbol(score, selection, kind, value) {
   //   付いていなければ、主音の2度上（調号どおりの♯♭）の高さで付ける（あとで鍵盤で高さを変える）
   //   （ステップ24-2：主音が重音なら、いちばん高い音の2度上）
   if (kind === "grace") {
+    // 2音の前打音をはじめて付けるときの高さ：「前の音の2度下 → 前の音」（トリルの締めの形）。前の音がなければ、主音を基準にする
+    const before = findPreviousPitch(score, selection) ?? note.pitch;
     return updateNote(score, selection, (n) => {
       if (n.grace && n.grace.type === value) {
         delete n.grace;
+      } else if (value === "double") {
+        n.grace = { type: "double", pitch: stepBelow(before, keyAt(score, selection.measure)), second: { step: before.step, alter: before.alter ?? 0, octave: before.octave } };
+      } else if (isDoubleGrace(n.grace)) {
+        // 2音 → 1音：主音に近い2つ目の音を残す
+        const { second, secondFingerings } = n.grace;
+        n.grace = { type: value, pitch: second, ...(secondFingerings ? { fingerings: secondFingerings } : {}) };
       } else if (n.grace) {
         n.grace = { ...n.grace, type: value };
       } else {
@@ -939,6 +948,22 @@ function stepAbove(pitch, key) {
 }
 
 // ----------------------------------------------------------
+// 関数：stepBelow
+// 1つ下の音名（2度下）の高さを、調号どおりの♯♭で返す（2音の前打音の、はじめの高さ）
+//   pitch … もとの音の高さ { step, alter, octave }
+//   key   … 調号（♯の数がプラス、♭の数がマイナス）
+// 戻り値：音の高さ { step, alter, octave }
+// ----------------------------------------------------------
+function stepBelow(pitch, key) {
+  const STEPS = ["C", "D", "E", "F", "G", "A", "B"];
+  const index = STEPS.indexOf(pitch.step);
+  const prevStep = STEPS[(index + 6) % 7];
+  // ド（C）の下はシなので、オクターブが1つ下がる
+  const octave = pitch.step === "C" ? pitch.octave - 1 : pitch.octave;
+  return { step: prevStep, alter: keyAlters(key)[prevStep], octave: octave };
+}
+
+// ----------------------------------------------------------
 // 関数：fourthAbove / fourthBelow
 // 完全4度上・下の音の高さを返す（人工ハーモニクスの触れる音を決めるのに使う）（ステップ14-5a）
 // 音名を3つ先（後）にして、半音5つぶんになるように ♯♭ を決める
@@ -979,9 +1004,10 @@ function shiftByFourth(pitch, direction) {
 export function setGracePitch(score, selection, pitch) {
   const note = score.parts[selection.part].measures[selection.measure].notes[selection.note];
   if (!note || note.rest || !note.grace) return score;
+  const slot = graceSlot(score, selection); // 2音の前打音は、選んでいる音だけを入れ替える
   return updateNote(score, selection, (n) => {
     const { chord: _chord, ...rest } = n.grace; // 重音の上の音は取りのぞく
-    n.grace = { ...rest, pitch: { step: pitch.step, alter: pitch.alter ?? 0, octave: pitch.octave } };
+    n.grace = { ...rest, [slot]: { step: pitch.step, alter: pitch.alter ?? 0, octave: pitch.octave } };
   });
 }
 
@@ -992,6 +1018,16 @@ export function setGracePitch(score, selection, pitch) {
 // 直した高さだけを、本当の楽譜の前打音に書き戻す（editGrace）
 // 戻り値はどれも { score: 新しい楽譜データ, error: 知らせる文（うまくいったときは空の文字）, head: このあと選ぶ玉の番号 }
 // ==========================================================
+
+// ----------------------------------------------------------
+// 関数：graceSlot
+// 選んでいる前打音の高さが入っている項目の名前を返す
+//   2音の前打音の2つ目（head が 1。書いていなければ2つ目）なら "second"、それ以外は "pitch"
+// ----------------------------------------------------------
+function graceSlot(score, selection) {
+  const note = score.parts[selection.part].measures[selection.measure].notes[selection.note];
+  return isDoubleGrace(note?.grace) && selection.head !== 0 ? "second" : "pitch";
+}
 
 // ----------------------------------------------------------
 // 関数：editGrace
@@ -1011,10 +1047,18 @@ function editGrace(score, selection, edit) {
 
   // 直した高さを、本当の楽譜の前打音に書き戻す（ほかの所は、元の楽譜のまま）
   const edited = result.score.parts[selection.part].measures[selection.measure].notes[selection.note];
+  const slot = graceSlot(score, selection);
   const newScore = updateNote(score, selection, (n) => {
+    // 2音の前打音：直した1音だけを書き戻す
+    if (isDoubleGrace(n.grace)) {
+      n.grace = { ...n.grace, [slot]: { ...edited.pitch } };
+      return;
+    }
     const { chord: _chord, ...rest } = n.grace;
     n.grace = { ...rest, pitch: { ...edited.pitch }, ...(edited.chord ? { chord: edited.chord.map((pitch) => ({ ...pitch })) } : {}) };
   });
+  // 2音の前打音は、選んでいた音（1つ目か2つ目）を選んだままにする
+  if (isDoubleGrace(note.grace)) return { score: newScore, error: "", head: slot === "second" ? 1 : 0 };
   return { score: newScore, error: "", head: result.head ?? 0 };
 }
 
@@ -1031,7 +1075,7 @@ function graceAsNote(score, selection) {
   // 前打音を、ふつうの音符に見立てる（長さは使わないので、8分音符にしておく）
   const temp = cloneScore(score);
   temp.parts[selection.part].measures[selection.measure].notes[selection.note] = {
-    pitch: { ...note.grace.pitch },
+    pitch: { ...note.grace[graceSlot(score, selection)] },
     ...(note.grace.chord ? { chord: note.grace.chord.map((pitch) => ({ ...pitch })) } : {}),
     duration: "eighth",
     dots: 0,
@@ -1048,6 +1092,8 @@ function graceAsNote(score, selection) {
 //   pitch … 足す（外す）高さ { step, alter, octave }
 // ----------------------------------------------------------
 export function toggleGraceChordPitch(score, selection, pitch) {
+  const note = score.parts[selection.part].measures[selection.measure].notes[selection.note];
+  if (isDoubleGrace(note?.grace)) return { score: score, error: "2音の前打音には、重音を付けられません", head: 0 };
   return editGrace(score, selection, (temp, place) => toggleChordPitch(temp, place, pitch));
 }
 
@@ -1073,10 +1119,13 @@ export function graceChordPitchForLetter(score, selection, step) {
 export function toggleGraceFingering(score, selection, number) {
   const note = score.parts[selection.part].measures[selection.measure].notes[selection.note];
   if (!note || note.rest || !note.grace) return score;
+  // 2音の前打音の2つ目は、secondFingerings に入れる
+  const key = graceSlot(score, selection) === "second" ? "secondFingerings" : "fingerings";
   return updateNote(score, selection, (n) => {
-    const list = toggleInList(n.grace.fingerings ?? [], number);
-    const { fingerings: _old, ...rest } = n.grace;
-    n.grace = list.length > 0 ? { ...rest, fingerings: list } : rest; // 空になったら項目ごと消す
+    const list = toggleInList(n.grace[key] ?? [], number);
+    const rest = { ...n.grace };
+    delete rest[key];
+    n.grace = list.length > 0 ? { ...rest, [key]: list } : rest; // 空になったら項目ごと消す
   });
 }
 
@@ -1120,6 +1169,16 @@ export function setGraceAccidental(score, selection, alter) {
 export function removeGrace(score, selection) {
   const note = score.parts[selection.part].measures[selection.measure].notes[selection.note];
   if (!note || note.rest || !note.grace) return { score: score, error: "", head: 0, removed: false };
+  // 2音の前打音：選んでいる音を消して、残った1音を短前打音にする
+  if (isDoubleGrace(note.grace)) {
+    const keepFirst = graceSlot(score, selection) === "second";
+    const pitch = keepFirst ? note.grace.pitch : note.grace.second;
+    const fingers = keepFirst ? note.grace.fingerings : note.grace.secondFingerings;
+    const reduced = updateNote(score, selection, (n) => {
+      n.grace = { type: "short", pitch: { ...pitch }, ...(fingers ? { fingerings: [...fingers] } : {}) };
+    });
+    return { score: reduced, error: "", head: 0, removed: false };
+  }
   if (note.grace.chord) {
     return { ...editGrace(score, selection, (temp, place) => removeChordHead(temp, place)), removed: false };
   }

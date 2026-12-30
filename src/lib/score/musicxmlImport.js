@@ -1701,8 +1701,19 @@ function readGraceFingerings(element) {
 //   ・5音以上なら、上の MAX_CHORD_NOTES 音を残す（主音の重音と同じ）
 //   ・指番号があれば fingerings に入れる
 // 戻り値：{ type, pitch, chord?, fingerings? }
+//         2つ並んでいたときは { type: "double", pitch, second, fingerings?, secondFingerings? }
 // ----------------------------------------------------------
 function finishGrace(pending, skipped) {
+  // 2つ並んでいる前打音：どちらも単音なら、2音の前打音にする
+  if (pending.earlier) {
+    if (pending.earlier.pitches.length === 1 && pending.pitches.length === 1) {
+      const double = { type: "double", pitch: pending.earlier.pitches[0], second: pending.pitches[0] };
+      if (pending.earlier.fingers.length > 0) double.fingerings = [...pending.earlier.fingers];
+      if (pending.fingers.length > 0) double.secondFingerings = [...pending.fingers];
+      return double;
+    }
+    report(skipped, "装飾音"); // 重音が混じるときは、主音に近いほうだけを使う
+  }
   // 同じ高さをまとめる
   let pitches = [];
   pending.pitches.forEach((pitch) => {
@@ -1864,7 +1875,7 @@ function readPart(partElement, counter, skipped, voiceIndex = 0) {
         // 装飾音（大きさのない音）：前打音として、次の主音に付ける（ステップ11-8b）
         // （ステップ8-4b では使わずに数を知らせていた。今も、使えないものは数を知らせる）
         //   ・斜線（slash="yes"）があれば短前打音、なければ長前打音
-        //   ・2つ以上並んでいたら、主音にいちばん近い（最後の）1つだけを使う
+        //   ・2つ並んでいたら、2音の前打音にする。3つ以上なら、主音に近い2つを使う
         //   ・2つ目の声部の前打音・高さのないものは使わない
         //   ・前打音と主音をつなぐスラーは読まない（このアプリでは、いつも自動で描く）
         //   ・重音の前打音（<chord/> の付いた装飾音）は、1つ前の前打音に高さを足す（ステップ24-3）
@@ -1906,12 +1917,15 @@ function readPart(partElement, counter, skipped, voiceIndex = 0) {
             continue;
           }
 
-          // 前に読んだ前打音がまだ主音に付いていなければ、それは使わない（近いほうを使う）
-          if (state.pendingGrace) report(skipped, "装飾音");
+          // 前に読んだ前打音がまだ主音に付いていなければ、earlier に持っておく（2音の前打音になる）
+          // 3つ以上並んでいたら、主音に近い2つを残して、古いものは使わない
+          if (state.pendingGrace?.earlier) report(skipped, "装飾音");
+          const earlier = state.pendingGrace ? { ...state.pendingGrace, earlier: undefined } : undefined;
           state.pendingGrace = {
             type: graceElement.getAttribute("slash") === "yes" ? "short" : "long",
             pitches: [gracePitch],
             fingers: graceFingers,
+            earlier: earlier,
           };
           continue;
         }

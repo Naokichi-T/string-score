@@ -61,6 +61,7 @@
     hasVoice2, // 声部2があるか（ステップ29）
     emptyVoice2Notes, // 声部2を作るときの中身（休符）（ステップ29）
     noteTicks, // 音の長さ（声部を切り替えるときに、同じ時間の音を探す）（ステップ29）
+    isDoubleGrace, // 2音の前打音か
   } from "#lib/score/model.js";
   // stepSelection：← → で、前打音にも止まりながら動く／isGraceSelected：前打音を選んでいるか／mainPlace：主音の場所（ステップ24-1）
   import { moveSelection, stepSelection, getSelectedNote, makeRange, selectedHead, isGraceSelected, mainPlace, withTopHead, selectedPitches } from "#lib/score/selection.js";
@@ -1417,7 +1418,9 @@
         return;
       }
       const pizzAtGrace = isPizzAt(score, selection);
-      commit(setGracePitch(score, selection, pitch), { ...mainPlace(selection), grace: true });
+      // （2音の前打音は、選んでいた1音（head）を選んだままにする）
+      const newScore = setGracePitch(score, selection, pitch);
+      commit(newScore, graceWithHead(newScore, selection, selectedHead(score, selection)));
       message = "";
       playPitch(pitch, currentInstrument, 0.5, pizzAtGrace);
       return;
@@ -1500,7 +1503,8 @@
   function graceWithHead(newScore, place, head) {
     const graced = { ...mainPlace(place), grace: true };
     const note = getSelectedNote(newScore, graced);
-    if (!note || note.rest || !note.grace?.chord) return graced;
+    // 前打音が重音か、2音の前打音のときだけ head を付ける
+    if (!note || note.rest || (!note.grace?.chord && !isDoubleGrace(note.grace))) return graced;
     return { ...graced, head: head };
   }
 
@@ -1596,7 +1600,9 @@
     // 前打音を選んでいるときは、前打音の音を鳴らす（重音なら全部、onlyHead なら選んでいる玉だけ）（ステップ24-1）
     if (graceSelected) {
       const gracePitches = selectedPitches(score, selection);
-      const graceTargets = onlyHead ? [gracePitches[selectedHead(score, selection)]] : gracePitches;
+      // 2音の前打音は、いつも選んでいる1音だけを鳴らす
+      const oneOnly = onlyHead || isDoubleGrace(note.grace);
+      const graceTargets = oneOnly ? [gracePitches[selectedHead(score, selection)]] : gracePitches;
       graceTargets.forEach((pitch) => playPitch(pitch, currentInstrument, 0.5, pizz));
       return;
     }
@@ -1772,8 +1778,12 @@
       message = "";
       const main = mainPlace(selection);
       const newScore = toggleNoteSymbol(score, main, kind, value);
-      const stillGrace = !!getSelectedNote(newScore, main)?.grace;
-      commit(newScore, stillGrace ? selection : withTopHead(newScore, main));
+      const newGrace = getSelectedNote(newScore, main)?.grace;
+      // 2音の前打音に入れ替えたときは1つ目を選ぶ。2音から1音にしたときは、玉の番号を外す
+      let place = withTopHead(newScore, main);
+      if (isDoubleGrace(newGrace)) place = { ...main, grace: true, head: 0 };
+      else if (newGrace) place = withTopHead(newScore, { ...main, grace: true });
+      commit(newScore, place);
       return;
     }
 
@@ -1789,7 +1799,9 @@
     // （このあと鍵盤・音名キー・▲▼ で前打音の高さを変えられる。→ キーで主音に戻る）
     // 外したときは、主音を選んだまま
     if (kind === "grace" && getSelectedNote(score, selection)?.grace) {
-      selection = withTopHead(score, { ...mainPlace(selection), grace: true });
+      // 2音の前打音は、1つ目を選ぶ（鍵盤で高さ → → キーで2つ目、の順に直せる）
+      const added = getSelectedNote(score, selection).grace;
+      selection = isDoubleGrace(added) ? { ...mainPlace(selection), grace: true, head: 0 } : withTopHead(score, { ...mainPlace(selection), grace: true });
       if (!hadGrace) showInfo("鍵盤（か音名のキー）で、前打音の高さを選んでください（→ キーで主音に戻ります）"); // 案内なので青い字（後で直す候補の手直し）
     }
   }

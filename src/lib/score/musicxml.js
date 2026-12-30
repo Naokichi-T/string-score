@@ -50,6 +50,7 @@
 // ==========================================================
 
 import {
+  isDoubleGrace, // 2音の前打音か
   INSTRUMENTS,
   noteTicks,
   timeAt,
@@ -605,6 +606,53 @@ const HALF_TYPE = { whole: "half", half: "quarter", quarter: "eighth", eighth: "
 const ALTER_TO_XML = { "-2": "flat-flat", "-1": "flat", 0: "natural", 1: "sharp", 2: "double-sharp" };
 
 // ----------------------------------------------------------
+// 関数：doubleGraceXml
+// 2音の前打音の <note> を2つ作る（主音の <note> のすぐ前に書く）
+//   ・小さな16分音符2つ。<beam> で連桁にする（番号 1 と 2 の2本）
+//   ・主音とのスラーは書かない
+//   引数は graceXml と同じ
+// 戻り値：XML の行の配列
+// ----------------------------------------------------------
+function doubleGraceXml(note, keySignature, voiceNo) {
+  const grace = note.grace;
+  const notes = [
+    { pitch: grace.pitch, fingers: grace.fingerings ?? [], beam: "begin" },
+    { pitch: grace.second, fingers: grace.secondFingerings ?? [], beam: "end" },
+  ];
+  const lines = [];
+  notes.forEach(({ pitch, fingers, beam }) => {
+    const alter = pitch.alter ?? 0;
+    lines.push("      <note>");
+    lines.push("        <grace/>");
+    lines.push("        <pitch>");
+    lines.push(`          <step>${pitch.step}</step>`);
+    if (alter !== 0) lines.push(`          <alter>${alter}</alter>`);
+    lines.push(`          <octave>${pitch.octave}</octave>`);
+    lines.push("        </pitch>");
+    lines.push(`        <voice>${voiceNo}</voice>`);
+    lines.push("        <type>16th</type>");
+    // 臨時記号：調号どおりでなければ書く（graceXml と同じ決まり）
+    if (needsGraceAccidental(pitch, keySignature)) {
+      lines.push(`        <accidental>${ALTER_TO_XML[alter] ?? "natural"}</accidental>`);
+    }
+    lines.push("        <stem>up</stem>");
+    lines.push(`        <beam number="1">${beam}</beam>`);
+    lines.push(`        <beam number="2">${beam}</beam>`);
+    if (fingers.length > 0) {
+      lines.push("        <notations>");
+      lines.push("          <technical>");
+      fingers.forEach((finger) => {
+        lines.push(`            <fingering>${finger}</fingering>`);
+      });
+      lines.push("          </technical>");
+      lines.push("        </notations>");
+    }
+    lines.push("      </note>");
+  });
+  return lines;
+}
+
+// ----------------------------------------------------------
 // 関数：graceXml
 // 前打音の小さな音符の <note> を作る（主音の <note> のすぐ前に書く）（ステップ11-8b）
 //   ・短前打音 … <grace slash="yes"/>（斜線あり）、8分音符の形
@@ -624,6 +672,8 @@ const ALTER_TO_XML = { "-2": "flat-flat", "-1": "flat", 0: "natural", 1: "sharp"
 // ----------------------------------------------------------
 function graceXml(note, keySignature, voiceNo = 1) {
   const grace = note.grace;
+  // 2音の前打音は、書き方がちがうので別の関数で作る
+  if (isDoubleGrace(grace)) return doubleGraceXml(note, keySignature, voiceNo);
   const isShort = grace.type === "short";
   // 小さな音符の形
   let type = "eighth";
@@ -708,7 +758,8 @@ function notationsXml(note, tieStop, tieStart, tupletMark) {
   if (note.slur === "start") inner.push(`          <slur type="start" number="1"/>`);
   if (note.slur === "stop") inner.push(`          <slur type="stop" number="1"/>`);
   // 前打音から主音へのスラーの終わり（ふつうのスラーと重ならないように、番号は 2）（ステップ11-8b）
-  if (!note.rest && note.grace) inner.push(`          <slur type="stop" number="2"/>`);
+  // （2音の前打音には、このスラーがない）
+  if (!note.rest && note.grace && !isDoubleGrace(note.grace)) inner.push(`          <slur type="stop" number="2"/>`);
 
   // スタッカート・テヌート・アクセントなどと、ブレス・カエスーラ（symbols.js の musicxml の名前を使う）（ブレス・カエスーラはステップ11-1c）
   const articulations = note.articulations ?? [];

@@ -27,7 +27,7 @@
 // ==========================================================
 
 import { expandVoices } from "./voices.js"; // 声部2を、同じ楽器の見えない追加パートにして再生の計算に流す（ステップ29）
-import { measureTicks, measureLength, measureOffset, noteTicks, timeAt, keyAt, TICKS_PER_16TH, notePitches, hasDiamond, INSTRUMENTS, isAlternate } from "./model.js";
+import { measureTicks, measureLength, measureOffset, noteTicks, timeAt, keyAt, TICKS_PER_16TH, notePitches, hasDiamond, INSTRUMENTS, isAlternate, isDoubleGrace } from "./model.js";
 import { HARMONIC_SOUNDS } from "./symbols.js";
 import { keyAlters } from "./accidentals.js";
 import { mixerOf, isAudible } from "./mixer.js";
@@ -660,6 +660,26 @@ export function graceLength(note, length) {
   return (note.dots ?? 0) > 0 ? (length * 2) / 3 : length / 2;
 }
 
+// 2音の前打音の1音分の長さ（ティック）：32分音符1つ分
+const DOUBLE_GRACE_TICKS = TICKS_PER_16TH / 2;
+
+// ----------------------------------------------------------
+// 関数：borrowFromPrevious
+// 2音の前打音を拍の前に鳴らすために、同じパートの前の音の終わりを短くする
+//   events … 鳴らす音の一覧（中身を書き換える）
+//   part   … パートの番号
+//   from   … ここより後ろを空ける時刻（ティック）
+// ----------------------------------------------------------
+function borrowFromPrevious(events, part, from) {
+  events.forEach((event) => {
+    if (event.part !== part || event.startTick >= from + 1e-9) return;
+    if (event.startTick + event.ticks <= from) return; // もともと重ならない音はそのまま
+    event.ticks = Math.max(from - event.startTick, 1);
+    event.soundTicks = Math.min(event.soundTicks, event.ticks);
+    if (event.glissTo) event.glissLastTicks = Math.min(event.glissLastTicks, event.ticks);
+  });
+}
+
 // ----------------------------------------------------------
 // 関数：playOrder
 // 楽譜のくり返し（‖: 〜 :‖）をたどって、鳴らす小節の順番を作る（ステップ11-7a）
@@ -1165,6 +1185,7 @@ function buildEventsCore(score, startMeasure, mixer = {}, endMeasure = null, sta
     let muted = false; // 今弱音器を付けているか（con sord. の付いた音から、senza sord. の付いた音の1つ前まで true）（ステップ11-2）
     const wedges = computeWedges(part); // 松葉の中の音の強さ（ステップ6-3d）
     const firstVisit = new Map(); // 小節の番号 → 1回目にその小節に来たときの状態（くり返しで戻ったときに使う）（ステップ11-7a）
+    let previous = null; // このパートで直前に鳴らした音符か休符（2音の前打音が、前の音から時間を借りるときに使う）
 
     sequence.forEach(({ i, playing }, s) => {
       const measure = part.measures[i];
@@ -1188,7 +1209,10 @@ function buildEventsCore(score, startMeasure, mixer = {}, endMeasure = null, sta
 
         // 休符：時間だけ進める。タイのつながりも切る
         if (note.rest) {
-          if (playing) tick = tick + length;
+          if (playing) {
+            tick = tick + length;
+            previous = note;
+          }
           tiedEvents = new Map();
           return;
         }
@@ -1265,8 +1289,26 @@ function buildEventsCore(score, startMeasure, mixer = {}, endMeasure = null, sta
         const shortChord = articulations.includes("staccato") || articulations.includes("staccatissimo");
         const broken = chordStyle === "stringy" && !shortChord && !note.arpeggio && !note.grace && pitches.length >= 3 && !plucked && !note.tremolo;
         // 前打音を鳴らす長さ（ティック）と、前打音の音をもう作ったか（重音の主音でも、前打音の音は1回だけ作る）（ステップ24-2）
-        const graceTicks = note.grace ? graceLength(note, length) : 0;
+        const doubleGrace = isDoubleGrace(note.grace);
+        const graceTicks = note.grace && !doubleGrace ? graceLength(note, length) : 0;
         let graceDone = false;
+        // 2音の前打音：拍の前（前の音の終わり）に鳴らす。借りるのは、前の音の半分まで
+        // 前の音がない（曲の頭・区間の頭）・前の音にフェルマータやカエスーラがあるときは、主音の頭を借りる
+        let doubleStep = 0; // 前打音1音分の長さ
+        let doubleStart = tick; // 前打音を鳴らし始める時刻
+        let doubleDelay = 0; // 主音を遅らせる長さ（拍の前に鳴らせるときは 0）
+        if (doubleGrace) {
+          const beforeBeat = previous !== null && !previous.fermata && previous.breath !== "caesura";
+          const borrow = beforeBeat ? Math.min(DOUBLE_GRACE_TICKS * 2, noteTicks(previous) / 2) : 0;
+          if (borrow > 0 && tick - borrow >= cutStart) {
+            doubleStep = borrow / 2;
+            doubleStart = tick - borrow;
+            borrowFromPrevious(events, p, doubleStart);
+          } else {
+            doubleDelay = Math.min(DOUBLE_GRACE_TICKS * 2, length / 2);
+            doubleStep = doubleDelay / 2;
+          }
+        }
         // 2音トレモロ：下の音の鳴らす音1つだけを作り、上の音は alternatePitch に入れて交互に鳴らす（ステップ14-6a）
         // （2音トレモロにはタイを付けない決まりなので、タイの続きにはならない）
         const alternate = isAlternate(note);
@@ -1332,7 +1374,35 @@ function buildEventsCore(score, startMeasure, mixer = {}, endMeasure = null, sta
             //   長前打音 … 主音の半分（付点の音符なら3分の2）
             // （ステップ24-2：前打音が重音なら、全部の高さをいっしょに鳴らす。
             //   主音が重音なら、どの高さも借りたぶんだけ遅く始める。前打音の音は、最初に作る主音の音のときに1回だけ作る）
-            if (note.grace) {
+            if (doubleGrace) {
+              if (!graceDone) {
+                // 1つ目、2つ目の順に鳴らす
+                [note.grace.pitch, note.grace.second].forEach((gracePitch, order) => {
+                  events.push({
+                    ...event,
+                    pitch: gracePitch,
+                    startTick: doubleStart + doubleStep * order,
+                    ticks: doubleStep,
+                    soundTicks: doubleStep,
+                    connected: true,
+                    fermataEnd: false,
+                    ornament: null,
+                    upper: null,
+                    lower: null,
+                    tremoloStep: null,
+                    alternatePitch: null,
+                    glissTo: null,
+                    rollIndex: 0,
+                  });
+                });
+                graceDone = true;
+              }
+              // 拍の前に鳴らせなかったときだけ、主音を遅く始めて短くする
+              event.startTick = event.startTick + doubleDelay;
+              event.ticks = event.ticks - doubleDelay;
+              event.soundTicks = Math.max(event.soundTicks - doubleDelay, 1);
+              event.glissLastTicks = event.glissLastTicks - doubleDelay;
+            } else if (note.grace) {
               if (!graceDone) {
                 notePitches(note.grace).forEach((gracePitch) => {
                   events.push({
@@ -1382,6 +1452,7 @@ function buildEventsCore(score, startMeasure, mixer = {}, endMeasure = null, sta
         // この音にタイが付いていれば、次の音のために高さごとの鳴らす音を覚えておく。付いていなければ、つながりはここで終わり
         tiedEvents = note.tie ? nowEvents : new Map();
 
+        previous = note;
         tick = tick + length;
       });
     });

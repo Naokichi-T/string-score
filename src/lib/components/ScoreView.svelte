@@ -256,6 +256,8 @@
       if (hit.voice === 2) place.voice = 2;
       // 前打音の四角なら、前打音を選ぶ（ステップ24-1）
       if (hit.grace) place.grace = true;
+      // 2音の前打音は、クリックした音符が何番目か（0 か 1）をそのまま使う
+      if (hit.graceHead !== undefined) place.head = hit.graceHead;
       // 重音なら、クリックした高さにいちばん近い玉を選ぶ（head は低い順の番号）（ステップ14-2）
       // （前打音が重音のときも同じ。head は前打音の中の玉の番号になる）（ステップ24-1）
       if (hit.headYs && hit.headYs.length > 1) {

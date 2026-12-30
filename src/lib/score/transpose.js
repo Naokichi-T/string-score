@@ -240,6 +240,8 @@ export function transposeScore(score, toKey, direction) {
         note.pitch = move(note.pitch, m);
         if (note.chord) note.chord = note.chord.map((pitch) => move(pitch, m));
         if (note.grace && note.grace.pitch) note.grace = { ...note.grace, pitch: move(note.grace.pitch, m) };
+        // 2音の前打音の2つ目の音も動かす
+        if (note.grace && note.grace.second) note.grace = { ...note.grace, second: move(note.grace.second, m) };
         // 前打音の重音の上の音も動かす（ステップ24-2）
         if (note.grace && note.grace.chord) note.grace = { ...note.grace, chord: note.grace.chord.map((pitch) => move(pitch, m)) };
       });

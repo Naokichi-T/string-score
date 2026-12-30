@@ -17,7 +17,7 @@
 //    ⑥のタイの続きの音には、印があっても付けない
 // ==========================================================
 
-import { notePitches, keyAt } from "./model.js"; // 音符の高さを低い順の配列にする（重音なら全部）（ステップ14-1）・その小節の調（注意の臨時記号）
+import { notePitches, keyAt, gracePitchList } from "./model.js"; // 音符の高さを低い順の配列にする（重音なら全部）（ステップ14-1）・その小節の調（注意の臨時記号）
 
 // ♯が付いていく順番（ファ・ド・ソ・レ・ラ・ミ・シ）
 const SHARP_ORDER = ["F", "C", "G", "D", "A", "E", "B"];
@@ -179,7 +179,7 @@ export function pruneCourtesy(score) {
           });
           // 前打音：調号と違う ♯♭♮ なら、印は要らない
           if (note.grace) {
-            notePitches(note.grace).forEach((pitch) => {
+            gracePitchList(note.grace).forEach((pitch) => {
               if (pitch.courtesy && (pitch.alter ?? 0) !== keyAlters(key)[pitch.step]) delete pitch.courtesy;
             });
           }

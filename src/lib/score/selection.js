@@ -13,7 +13,7 @@
 
 // notePitches … 音符の高さを低い順の配列にする（重音なら全部）（ステップ14-1）
 // measureName … 小節を「3小節目」「アウフタクト」の文字にする（ステップ15-1）
-import { notePitches, measureName, notesOfVoice } from "./model.js";
+import { notePitches, measureName, notesOfVoice, isDoubleGrace, gracePitchList } from "./model.js";
 
 // ひし形の玉（ハーモニクスで軽く触れる音）の音名のうしろに付ける印（ステップ14-5a）
 const DIAMOND_MARK = "◇";
@@ -35,7 +35,7 @@ const DURATION_NAMES = {
 };
 
 // 前打音の種類を日本語で表すための表（ステップ24-1）
-const GRACE_NAMES = { short: "短前打音", long: "長前打音" };
+const GRACE_NAMES = { short: "短前打音", long: "長前打音", double: "2音の前打音" };
 
 // ----------------------------------------------------------
 // 関数：moveSelection
@@ -105,9 +105,17 @@ export function stepSelection(score, selection, direction) {
   const main = mainPlace(selection); // 前打音の印・玉の番号を取りのぞいた場所（主音）
   const onGrace = isGraceSelected(score, selection);
 
+  // 2音の前打音の中では、1つ目 ↔ 2つ目 を head（0・1）で動く
+  const grace = getSelectedNote(score, main)?.grace;
+  if (onGrace && isDoubleGrace(grace)) {
+    const head = selectedHead(score, selection);
+    if (direction < 0 && head === 1) return { ...main, grace: true, head: 0 };
+    if (direction > 0 && head === 0) return { ...main, grace: true, head: 1 };
+  }
+
   if (direction < 0) {
-    // 主音で、前打音がある → 前打音へ
-    if (!onGrace && getSelectedNote(score, main)?.grace) return withTopHead(score, { ...main, grace: true });
+    // 主音で、前打音がある → 前打音へ（2音の前打音は、後ろから入るので2つ目へ）
+    if (!onGrace && grace) return withTopHead(score, { ...main, grace: true });
     // それ以外 → 前の音（の主音）へ（いちばん前なら動かさない）
     const prev = moveSelection(score, main, -1);
     return samePosition(prev, main) ? selection : prev;
@@ -118,7 +126,9 @@ export function stepSelection(score, selection, direction) {
   // 主音 → 次の音へ（次の音に前打音があれば、前打音で止まる）
   const next = moveSelection(score, main, 1);
   if (samePosition(next, main)) return selection; // いちばん後ろなら動かさない
-  if (getSelectedNote(score, next)?.grace) return withTopHead(score, { ...mainPlace(next), grace: true });
+  const nextGrace = getSelectedNote(score, next)?.grace;
+  if (isDoubleGrace(nextGrace)) return { ...mainPlace(next), grace: true, head: 0 }; // 2音の前打音は1つ目から
+  if (nextGrace) return withTopHead(score, { ...mainPlace(next), grace: true });
   return next;
 }
 
@@ -161,7 +171,7 @@ export function isGraceSelected(score, selection) {
 // ----------------------------------------------------------
 export function selectedPitches(score, selection) {
   const note = getSelectedNote(score, selection);
-  if (isGraceSelected(score, selection)) return notePitches(note.grace);
+  if (isGraceSelected(score, selection)) return gracePitchList(note.grace); // 2音の前打音は鳴らす順
   return notePitches(note);
 }
 
@@ -255,8 +265,9 @@ export function describeSelection(score, selection) {
   if (isGraceSelected(score, selection)) {
     const gracePitches = selectedPitches(score, selection);
     const graceHead = selectedHead(score, selection);
-    const graceJapanese = gracePitches.map((pitch, k) => (gracePitches.length > 1 && k === graceHead ? `［${pitchToJapanese(pitch)}］` : pitchToJapanese(pitch))).join("＋");
-    const graceEnglish = gracePitches.map((pitch) => pitchToEnglish(pitch)).join("＋");
+    const joint = isDoubleGrace(note.grace) ? "→" : "＋"; // 2音の前打音は、順に鳴らすので「→」
+    const graceJapanese = gracePitches.map((pitch, k) => (gracePitches.length > 1 && k === graceHead ? `［${pitchToJapanese(pitch)}］` : pitchToJapanese(pitch))).join(joint);
+    const graceEnglish = gracePitches.map((pitch) => pitchToEnglish(pitch)).join(joint);
     return `${where}の前打音　${graceJapanese}（${graceEnglish}）・${GRACE_NAMES[note.grace.type] ?? "前打音"}`;
   }
 

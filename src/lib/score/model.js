@@ -790,6 +790,26 @@ export function restsForSpan(start, length, time) {
 }
 
 // ----------------------------------------------------------
+// 関数：isDoubleGrace
+// 前打音が「2音の前打音」か（小さな16分音符2つ。トリルの締めなど）
+//   grace … 音符の grace（なければ false）
+// データの形：{ type: "double", pitch: 1つ目の高さ, second: 2つ目の高さ, fingerings?, secondFingerings? }
+// ----------------------------------------------------------
+export function isDoubleGrace(grace) {
+  return !!grace && grace.type === "double";
+}
+
+// ----------------------------------------------------------
+// 関数：gracePitchList
+// 前打音の高さを、配列で返す
+//   ・2音の前打音 … 鳴らす順（[1つ目, 2つ目]。高さの順ではない）
+//   ・短前打音・長前打音 … 低い順（重音なら全部）
+// ----------------------------------------------------------
+export function gracePitchList(grace) {
+  return isDoubleGrace(grace) ? [grace.pitch, grace.second] : notePitches(grace);
+}
+
+// ----------------------------------------------------------
 // 関数：notesOfVoice
 // 小節の、指定した声部の音の並びを返す（ステップ29：声部2）
 //   measure … パートの小節（part.measures[i]）

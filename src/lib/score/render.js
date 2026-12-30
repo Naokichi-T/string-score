@@ -18,9 +18,9 @@
 // ==========================================================
 
 // （途中の短い小節：段の頭の小節番号の文字を作る measureNumberLabel を足した（続きの小節は "(8)" と書く））
-import { tempoAt, showsMetronome, JUMP_TEXTS, rehearsalLabel, isMeasureRest, notePitches, samePitch, measureNumberLabel, measureLength, hasVoice2 } from "./model.js";
+import { tempoAt, showsMetronome, JUMP_TEXTS, rehearsalLabel, isMeasureRest, notePitches, samePitch, measureNumberLabel, measureLength, hasVoice2, isDoubleGrace } from "./model.js";
 import { computeAccidentals } from "./accidentals.js";
-import { createNote, vexStemDirection, graceOf, REST_STEPS_UP } from "./render/notes.js"; // graceOf：前打音の小さな音符（ステップ24-1）
+import { createNote, vexStemDirection, graceOf, graceListOf, REST_STEPS_UP } from "./render/notes.js"; // graceOf：前打音の小さな音符（ステップ24-1）
 import { measureStemDirections } from "./stems.js"; // 決めた符尾の向き（ステップ22）
 import { drawDynamic, drawBreath, drawTrillLine, shiftTremolo, placeArticulations, relayoutBeamedMarks } from "./render/symbols.js"; // placeArticulations：スタッカートなどの上下を決め直す（ステップ26）、relayoutBeamedMarks：連桁の音符の記号を積む高さを決め直す
 import { buildStates, addModifiers, measureModifierWidth, LINE_START_PADDING } from "./render/measures.js";
@@ -296,8 +296,10 @@ export function renderScore(VF, container, score, width, selection = null, range
       // 前打音：小さな音符にも、別の当たり判定の四角を作る（grace: true）（ステップ24-1）
       // （主音の四角は前打音まで広がっているので、前打音の上をクリックすると、両方の四角に入る。
       //   ScoreView では、四角のまん中がいちばん近いものを選ぶので、前打音の上なら前打音が選ばれる）
-      const graceNote = graceOf(entry.staveNote);
-      if (graceNote && graceNote.isRendered()) {
+      // （2音の前打音は、2つの音符それぞれに四角を作り、何番目か（graceHead）を入れておく）
+      const graceList = graceListOf(entry.staveNote);
+      graceList.forEach((graceNote, k) => {
+        if (!graceNote.isRendered()) return;
         const graceBox = graceNote.getBoundingBox();
         hitBoxes.push({
           part: entry.part,
@@ -305,6 +307,7 @@ export function renderScore(VF, container, score, width, selection = null, range
           measure: entry.measure,
           note: entry.note,
           grace: true,
+          graceHead: graceList.length > 1 ? k : undefined,
           x: graceBox.getX(),
           y: graceBox.getY(),
           w: graceBox.getW(),
@@ -313,7 +316,7 @@ export function renderScore(VF, container, score, width, selection = null, range
           lineBottom: positions.lineBottoms[entry.line],
           headYs: graceNote.getYs(), // 前打音の玉ごとの高さ（前打音が重音のとき、クリックした玉を決める）
         });
-      }
+      });
     });
   });
   return {
@@ -491,6 +494,11 @@ function drawSystems(VF, context, info, staveYs, isDraft) {
           const rangeStyle = { fillStyle: RANGE_COLOR, strokeStyle: RANGE_COLOR };
           if (playingKeys.has(`${p}-${i}-${j}${idSuffix}`)) {
             setAlternateStyle(staveNote, playingStyle);
+          } else if (selectedHere(j) && selection.grace && isDoubleGrace(note.grace)) {
+            // 2音の前打音を選んでいる：選んでいる1音を濃い青、もう1音を明るい青にする
+            // （head は弾く順番：0 = 1つ目、1 = 2つ目。合わない番号なら2つ目）
+            const chosen = selection.head === 0 ? 0 : 1;
+            graceListOf(staveNote).forEach((graceNote, k) => graceNote.setStyle(k === chosen ? selectedStyle : rangeStyle));
           } else if (selectedHere(j) && selection.grace && graceOf(staveNote)) {
             // 前打音を選んでいる：前打音の小さな音符だけを青くする（主音は黒のまま）（ステップ24-1）
             // 前打音が重音なら、全体を明るい青にして、選んでいる玉だけ濃い青にする（重音の主音と同じ）
@@ -520,7 +528,8 @@ function drawSystems(VF, context, info, staveYs, isDraft) {
             }
             // 主音を選んでいるときは、前打音は黒のままにする（前打音を選んでいるのか主音なのかを見分けやすくする）（ステップ24-1）
             // （主音の色は、付いている前打音にもうつってしまうので、前打音だけ黒に戻す）
-            if (graceOf(staveNote)) graceOf(staveNote).setStyle({ fillStyle: "#000", strokeStyle: "#000" });
+            // （2音の前打音は2つとも黒に戻す）
+            graceListOf(staveNote).forEach((graceNote) => graceNote.setStyle({ fillStyle: "#000", strokeStyle: "#000" }));
           } else if (isInRange(range, p, i, j, voiceNo)) {
             setAlternateStyle(staveNote, rangeStyle);
           }
